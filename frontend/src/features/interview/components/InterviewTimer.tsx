@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Timer } from 'lucide-react';
 
 interface InterviewTimerProps {
@@ -8,26 +8,28 @@ interface InterviewTimerProps {
 
 export const InterviewTimer: React.FC<InterviewTimerProps> = ({ isActive, onTick }) => {
   const [seconds, setSeconds] = useState(0);
+  const onTickRef = useRef(onTick);
 
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | null = null;
+    onTickRef.current = onTick;
+  }, [onTick]);
 
-    if (isActive) {
-      interval = setInterval(() => {
-        setSeconds(prev => {
-          const next = prev + 1;
-          if (onTick) onTick(next);
-          return next;
-        });
-      }, 1000);
-    } else {
-      setSeconds(0);
-    }
+  useEffect(() => {
+    if (!isActive) return;
+
+    let elapsed = 0;
+    const interval = setInterval(() => {
+      elapsed += 1;
+      setSeconds(elapsed);
+      onTickRef.current?.(elapsed);
+    }, 1000);
 
     return () => {
-      if (interval) clearInterval(interval);
+      clearInterval(interval);
     };
-  }, [isActive, onTick]);
+  }, [isActive]);
+
+  const displaySeconds = isActive ? seconds : 0;
 
   const formatTime = (totalSec: number) => {
     const mins = Math.floor(totalSec / 60);
@@ -41,7 +43,7 @@ export const InterviewTimer: React.FC<InterviewTimerProps> = ({ isActive, onTick
     }`}>
       <Timer className={`w-3.5 h-3.5 text-white/40 ${isActive ? 'animate-pulse text-indigo-400' : ''}`} />
       <span className="font-mono text-xs font-black text-white/80 tracking-wider">
-        {formatTime(seconds)}
+        {formatTime(displaySeconds)}
       </span>
     </div>
   );

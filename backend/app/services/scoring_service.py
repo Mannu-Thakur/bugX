@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 from app.models.submission import Submission, SubmissionStatus
-from app.models.problem import Problem, DifficultyEnum
+from app.models.problem import Problem, DifficultyEnum, DIFFICULTY_POINTS
 from app.repositories.submission_repo import SubmissionRepo
 from app.repositories.user_stats_repo import UserStatsRepo
 from app.services.stats_service import StatsService
@@ -592,10 +592,14 @@ class ScoringService:
                 problem_uuids.append(uuid.UUID(problem_id))
             except ValueError:
                 continue
-        problem_points_result = await session.execute(
-            select(Problem.id, Problem.points).where(Problem.id.in_(problem_uuids))
-        )
-        problem_points = {str(problem_id): int(points or 0) for problem_id, points in problem_points_result.all()}
+        problem_points: dict[str, int] = {}
+        if problem_uuids:
+            problem_points_result = await session.execute(
+                select(Problem.id, Problem.difficulty).where(Problem.id.in_(problem_uuids))
+            )
+            for problem_id, difficulty in problem_points_result.all():
+                diff_str = difficulty.value if hasattr(difficulty, "value") else str(difficulty)
+                problem_points[str(problem_id)] = DIFFICULTY_POINTS.get(diff_str.upper(), 3)
 
         points_earned_dict = {}
         attempts_dict = {}

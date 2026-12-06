@@ -35,7 +35,7 @@ export const ConnectedPlatforms: React.FC<ConnectedPlatformsProps> = ({
 
   const cleanHandle = (val: string) => {
     if (!val) return '';
-    const cleaned = val.trim().replace(/[\?#].*$/, '').replace(/\/$/, '');
+    const cleaned = val.trim().replace(/[?#].*$/, '').replace(/\/$/, '');
     const parts = cleaned.split('/').filter(Boolean);
     const skip = new Set(['http:', 'https:', 'www.leetcode.com', 'leetcode.com', 'u', 'user', 'profile', 'www.codeforces.com', 'codeforces.com', 'geeksforgeeks.org', 'auth.geeksforgeeks.org', 'www.geeksforgeeks.org', 'account', 'settings', 'edit', 'home']);
     for (let i = parts.length - 1; i >= 0; i--) {

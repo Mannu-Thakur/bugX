@@ -43,12 +43,19 @@ export interface SpeechRecognitionHook {
   error: string | null;
 }
 
-export function useSpeechRecognition(): SpeechRecognitionHook {
+export function useSpeechRecognition(
+  onFinalTranscript?: (text: string) => void
+): SpeechRecognitionHook {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognition | null>(null);
+  const onFinalRef = useRef(onFinalTranscript);
+
+  useEffect(() => {
+    onFinalRef.current = onFinalTranscript;
+  }, [onFinalTranscript]);
 
   const isSupported =
     typeof window !== 'undefined' &&
@@ -98,7 +105,11 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
       }
 
       if (finalText) {
-        setTranscript(prev => prev + finalText);
+        if (onFinalRef.current) {
+          onFinalRef.current(finalText);
+        } else {
+          setTranscript(prev => prev + finalText);
+        }
       }
       setInterimTranscript(interimText);
     };

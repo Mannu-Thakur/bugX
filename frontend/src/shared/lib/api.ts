@@ -20,7 +20,7 @@ const getSessionId = (): string => {
       sessionStorage.setItem(tabId, sid);
     }
     return sid;
-  } catch (e) {
+  } catch {
     return Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
   }
 };
@@ -37,7 +37,9 @@ if (typeof window !== 'undefined') {
         body: JSON.stringify({ session_id: SESSION_ID }),
         keepalive: true,
       });
-    } catch (e) {}
+    } catch {
+      // Ignore network errors while the tab is unloading.
+    }
   });
 }
 

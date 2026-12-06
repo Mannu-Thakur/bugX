@@ -16,6 +16,8 @@ async def test_oauth_dev_mock_flow(client: AsyncClient):
     mock_settings.API_V1_PREFIX = "/api/v1"
     mock_settings.BACKEND_URL = "http://localhost:8000"
     mock_settings.FRONTEND_URL = "http://localhost:5173"
+    mock_settings.effective_backend_url = "http://localhost:8000"
+    mock_settings.effective_frontend_url = "http://localhost:5173"
     mock_settings.SECRET_KEY = "test-secret-key-32-chars-minimum!"
 
     with patch("app.services.oauth_service.settings", mock_settings), \
@@ -60,6 +62,8 @@ async def test_oauth_prod_real_flow(client: AsyncClient):
     mock_settings.API_V1_PREFIX = "/api/v1"
     mock_settings.BACKEND_URL = "http://localhost:8000"
     mock_settings.FRONTEND_URL = "http://localhost:5173"
+    mock_settings.effective_backend_url = "http://localhost:8000"
+    mock_settings.effective_frontend_url = "http://localhost:5173"
     mock_settings.SECRET_KEY = "test-secret-key-32-chars-minimum!"
 
     with patch("app.services.oauth_service.settings", mock_settings), \
@@ -86,6 +90,8 @@ async def test_oauth_prod_rejects_mock_code(client: AsyncClient):
     mock_settings.API_V1_PREFIX = "/api/v1"
     mock_settings.BACKEND_URL = "http://localhost:8000"
     mock_settings.FRONTEND_URL = "http://localhost:5173"
+    mock_settings.effective_backend_url = "http://localhost:8000"
+    mock_settings.effective_frontend_url = "http://localhost:5173"
     mock_settings.SECRET_KEY = "test-secret-key-32-chars-minimum!"
 
     with patch("app.services.oauth_service.settings", mock_settings), \

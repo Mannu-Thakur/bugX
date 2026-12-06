@@ -2,14 +2,14 @@ import React from 'react';
 import { ChevronLeft } from 'lucide-react';
 import type { BattleProblem } from '../types/battle.types';
 import { ProblemDescription } from '../../problems/components/ProblemDescription';
-import type { ProblemDetail } from '../../../shared/lib/api';
+import type { ProblemDetail, User } from '../../../shared/lib/api';
 
 interface BattleProblemPanelProps {
   problem: BattleProblem | null;
   width: number;
   onResize: (newWidth: number) => void;
   onClose: () => void;
-  user?: any;
+  user?: User | null;
   activeLanguage?: 'python' | 'javascript' | 'cpp' | 'java';
   notes?: string;
   onNotesChange?: (notes: string) => void;

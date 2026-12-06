@@ -6,11 +6,11 @@ import { AnswerInput } from '../components/AnswerInput';
 import { ConfidenceMeter } from '../components/ConfidenceMeter';
 import { InterviewTimer } from '../components/InterviewTimer';
 import { ChevronRight, CornerDownRight, ShieldCheck, Star } from 'lucide-react';
-import type { InterviewAnswer, AnswerEvaluation, InterviewQuestion } from '../types';
+import type { InterviewAnswer, AnswerEvaluation, InterviewQuestion, InterviewReport } from '../types';
 import { useToast } from '../../../shared/ui/toast/ToastProvider';
 
 interface InterviewScreenProps {
-  onComplete: (report: any) => void;
+  onComplete: (report: InterviewReport) => void;
 }
 
 export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) => {
@@ -34,14 +34,15 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
   const [durationSec, setDurationSec] = useState(0);
   const [confidence, setConfidence] = useState(70);
 
-  if (!session) return null;
-
   // Keep a ref to always have the latest session — avoids stale closure
-  // when handleNextQuestion fires after async evaluations update state
+  // when handleNextQuestion fires after async evaluations update state.
+  // Hooks must remain unconditional before the early return below.
   const sessionRef = useRef(session);
   useEffect(() => {
     sessionRef.current = session;
   });
+
+  if (!session) return null;
 
   const currentQuestion: InterviewQuestion | undefined = session.questions[currentQuestionIndex];
   const totalQuestions = session.questions.length;
@@ -90,9 +91,10 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
         const followUp = await generateFollowUp(currentQuestion, ev, session.submissionContext);
         addFollowUpQuestion(followUp);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showToastError(err.message || 'Failed to evaluate answer. Proceeding to next question.');
+      const errMsg = err instanceof Error ? err.message : 'Failed to evaluate answer. Proceeding to next question.';
+      showToastError(errMsg);
       // Fake evaluation to allow continuation
       const fakeEv: AnswerEvaluation = {
         questionId: currentQuestion.id,
@@ -116,7 +118,7 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
     setDurationSec(0);
 
     // Use the ref to get the LIVE session (avoids stale closure after addEvaluation)
-    const liveSession = sessionRef.current;
+    const liveSession = sessionRef.current ?? session;
     const liveTotalQuestions = liveSession.questions.length;
 
     // If no more questions left, build the final report
@@ -126,7 +128,7 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
         const report = await generateReport(liveSession);
         completeInterview(report);
         onComplete(report);
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error(err);
         showToastError('Failed to generate final report. Building base report.');
         // Fallback report

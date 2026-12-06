@@ -76,9 +76,6 @@ export class BattleSocketService {
     this.isClosedIntentional = false;
     this.closeSocket();
 
-    const apiURL = ENV.API_URL;
-    const host = apiURL.replace(/^https?:\/\//, '').split('/')[0];
-    const wsProtocol = apiURL.startsWith('https') ? 'wss' : 'ws';
     const generation = ++this.connectionGeneration;
 
     try {
@@ -92,7 +89,7 @@ export class BattleSocketService {
       const { ticket } = await ticketResponse.json() as { ticket: string };
       if (this.isClosedIntentional || generation !== this.connectionGeneration) return;
 
-      const wsUrl = `${wsProtocol}://${host}/api/v1/battle/ws/${this.roomId}?ticket=${encodeURIComponent(ticket)}`;
+      const wsUrl = ENV.getWsUrl(`/battle/ws/${this.roomId}?ticket=${encodeURIComponent(ticket)}`);
       this.socket = new WebSocket(wsUrl);
       this.setupSocketHandlers();
     } catch (err) {

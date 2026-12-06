@@ -143,9 +143,10 @@ export function ResumePreviewPage() {
         body: formData,
       });
       setAnalysisResult(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Resume Analysis Error:', err);
-      setAnalysisError(err.response?.data?.detail || 'Failed to analyze resume. Please try again.');
+      const apiErr = err as { response?: { data?: { detail?: string } }; message?: string };
+      setAnalysisError(apiErr?.response?.data?.detail || apiErr?.message || 'Failed to analyze resume. Please try again.');
     } finally {
       setIsAnalyzing(false);
     }

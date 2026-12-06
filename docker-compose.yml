@@ -148,6 +148,7 @@ services:
       JUDGE0_URL: http://judge0-server:2358
       USE_LOCAL_JUDGE: "true"
       RATE_LIMIT_FAIL_OPEN: "true"
+      EMBEDDED_WORKERS: "false"
       PYTHONUTF8: "1"
       # LAN_HOST is injected by start-lan.ps1 at runtime via `docker compose -e LAN_HOST=...`
       # or set directly here / in backend/.env for a fixed IP.
@@ -179,6 +180,7 @@ services:
       JUDGE0_URL: http://judge0-server:2358
       USE_LOCAL_JUDGE: "true"
       RATE_LIMIT_FAIL_OPEN: "true"
+      EMBEDDED_WORKERS: "false"
       PYTHONUTF8: "1"
       LAN_HOST: "${LAN_HOST:-}"
 

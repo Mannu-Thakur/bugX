@@ -31,7 +31,7 @@ function renderMath(src: string, displayMode: boolean): string {
 
 function parseMarkdown(text: string): string {
   const store: string[] = [];
-  const PH = "\x00M\x00";
+  const PH = "\uE000M\uE000";
 
   const withMath = text
     .replace(/\$\$([\s\S]+?)\$\$/g, (_, s) => { store.push(`<span class="x-math-display">${renderMath(s.trim(), true)}</span>`); return PH + (store.length - 1) + PH; })
@@ -108,7 +108,7 @@ function parseMarkdown(text: string): string {
   }
 
   let html = out.join("\n");
-  html = html.replace(new RegExp(PH.replace(/\x00/g, "\\x00") + "(\\d+)" + PH.replace(/\x00/g, "\\x00"), "g"), (_, idx) => store[Number(idx)] ?? "");
+  html = html.replace(new RegExp(PH + "(\\d+)" + PH, "g"), (_, idx) => store[Number(idx)] ?? "");
   return html;
 }
 

@@ -5,8 +5,24 @@ from app.main import create_app
 
 
 @pytest.mark.asyncio
-async def test_health_returns_dependency_statuses():
+async def test_health_returns_dependency_statuses(monkeypatch):
+    class HealthyRateLimiter:
+        async def check_ip(self, ip_address: str, max_requests: int) -> bool:
+            return True
+
+        async def ping(self) -> bool:
+            return True
+
+        async def close(self) -> None:
+            return None
+
+    async def fake_check_database() -> str:
+        return "ok"
+
+    monkeypatch.setattr("app.routers.health._check_database", fake_check_database)
+
     app = create_app()
+    app.state.rate_limit_service = HealthyRateLimiter()
     transport = ASGITransport(app=app)
 
     async with AsyncClient(transport=transport, base_url="http://test") as client:

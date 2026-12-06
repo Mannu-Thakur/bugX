@@ -589,15 +589,12 @@ export function useXChat() {
     async (chatCtx: ChatContext, targetMessageId?: string, newContent?: string): Promise<void> => {
       if (isStreaming) return;
 
-      let targetIdx = -1;
-      if (targetMessageId) {
-        targetIdx = messages.findIndex(m => m.id === targetMessageId);
-      } else {
-        targetIdx = [...messages].reverse().findIndex(m => m.role === 'user');
-        if (targetIdx !== -1) {
-          targetIdx = messages.length - 1 - targetIdx;
-        }
-      }
+      const targetIdx = targetMessageId
+        ? messages.findIndex(m => m.id === targetMessageId)
+        : (() => {
+            const revIdx = [...messages].reverse().findIndex(m => m.role === 'user');
+            return revIdx !== -1 ? messages.length - 1 - revIdx : -1;
+          })();
 
       if (targetIdx === -1) return;
       const targetUserMsg = messages[targetIdx];

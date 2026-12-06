@@ -52,9 +52,10 @@ export const InterviewModal: React.FC<InterviewModalProps> = ({
     try {
       const questions = await generateQuestions(config, submissionContext);
       startSession(config, submissionContext, questions);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showToastError(err.message || 'Failed to assemble interview questions. Ensure your AI keys are set up.');
+      const errMsg = err instanceof Error ? err.message : 'Failed to assemble interview questions. Ensure your AI keys are set up.';
+      showToastError(errMsg);
       setPhase('mode_picking');
     } finally {
       setLocalLoading(false);

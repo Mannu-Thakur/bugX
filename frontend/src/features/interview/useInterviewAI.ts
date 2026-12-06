@@ -28,7 +28,7 @@ async function callAI(
   systemPrompt: string,
   userPrompt: string
 ): Promise<string> {
-  let resultText = '';
+  let resultText: string;
 
   if (provider.id === 'anthropic') {
     const response = await fetch('https://api.anthropic.com/v1/messages', {

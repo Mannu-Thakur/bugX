@@ -40,10 +40,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
       .catch(err => console.error('Failed to fetch online users', err));
 
     // Connect WebSocket for real-time updates
-    const apiURL = ENV.API_URL;
-    const host = apiURL.replace(/^https?:\/\//, '').split('/')[0];
-    const wsProtocol = apiURL.startsWith('https') ? 'wss' : 'ws';
-    const wsUrl = `${wsProtocol}://${host}/api/v1/stats/ws?session_id=${SESSION_ID}`;
+    const wsUrl = ENV.getWsUrl(`/stats/ws?session_id=${SESSION_ID}`);
 
     let socket: WebSocket | null = null;
     let isDisposed = false;

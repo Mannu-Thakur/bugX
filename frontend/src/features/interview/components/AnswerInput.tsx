@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Mic, MicOff, Send, Keyboard } from 'lucide-react';
 import { useSpeechRecognition } from '../useSpeechRecognition';
 
@@ -14,25 +14,14 @@ export const AnswerInput: React.FC<AnswerInputProps> = ({ onSubmit, disabled }) 
   const {
     isSupported: isVoiceSupported,
     isListening,
-    transcript,
     interimTranscript,
     startListening,
     stopListening,
     resetTranscript,
     error: voiceError
-  } = useSpeechRecognition();
-
-  // Keep input text updated with voice transcript
-  useEffect(() => {
-    if (transcript) {
-      setAnswerText(prev => {
-        // Avoid repeating content if possible, or append smart-ly
-        const combined = prev ? prev.trim() + ' ' + transcript : transcript;
-        resetTranscript();
-        return combined;
-      });
-    }
-  }, [transcript, resetTranscript]);
+  } = useSpeechRecognition((finalChunk) => {
+    setAnswerText(prev => (prev ? `${prev.trim()} ${finalChunk}` : finalChunk));
+  });
 
   const toggleListening = () => {
     if (isListening) {

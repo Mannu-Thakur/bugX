@@ -106,6 +106,13 @@ async def test_multi_problem_battle_lifecycle(client: AsyncClient, db: AsyncSess
     # Initially progress is mapped to 0 index with base properties
     assert "0" in player_data["progress"]
 
+    # Activate the battle before updating player state
+    from datetime import datetime, timezone
+    battle.status = "active"
+    battle.start_time = datetime.now(timezone.utc)
+    db.add(battle)
+    await db.commit()
+
     # 3. Update player code for problem 0
     update_payload = {
         "player_index": 0,
@@ -195,22 +202,32 @@ async def test_multi_problem_battle_concede_and_broadcast(client: AsyncClient, d
     assert create_resp.status_code == 201
     battle_id = create_resp.json()["id"]
 
-    # Update player with solved=True and score=0 via REST update (checks broadcast and storage)
+    # Activate battle so REST updates are permitted
+    from datetime import datetime, timezone
+    stmt_b = select(Battle).where(Battle.id == uuid.UUID(battle_id))
+    b_obj = (await db.execute(stmt_b)).scalars().first()
+    b_obj.status = "active"
+    b_obj.start_time = datetime.now(timezone.utc)
+    db.add(b_obj)
+    await db.commit()
+
+    # Update player via REST update — client-supplied solved/score must be ignored by server
     update_payload = {
         "player_index": 0,
         "code": "def solve_q1(): pass",
         "lang": "python",
         "problem_index": 0,
         "solved": True,
-        "score": 0
+        "score": 999
     }
     up_resp = await client.post(f"/api/v1/battle/{battle_id}/update", json=update_payload, headers=alice_headers)
     assert up_resp.status_code == 200
 
-    # Fetch battle and verify player has progress solved=True and score=0
+    # Fetch battle and verify code/lang updated while server prevented score/solved spoofing
     get_resp = await client.get(f"/api/v1/battle/{battle_id}", headers=alice_headers)
     assert get_resp.status_code == 200
     gdata = get_resp.json()
     player_data = gdata["players"][0]
-    assert player_data["progress"]["0"]["solved"] == True
+    assert player_data["progress"]["0"]["code"] == "def solve_q1(): pass"
+    assert player_data["progress"]["0"]["solved"] is False
     assert player_data["progress"]["0"]["score"] == 0

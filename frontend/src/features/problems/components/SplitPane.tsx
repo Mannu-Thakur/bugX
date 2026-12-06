@@ -86,7 +86,7 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
       window.removeEventListener('touchmove', handleMove);
       window.removeEventListener('touchend', handleStop);
     };
-  }, [minLeftWidthPercent, maxLeftWidthPercent]);
+  }, [id, minLeftWidthPercent, maxLeftWidthPercent]);
 
   return (
     <div

@@ -28,7 +28,23 @@ const resolveApiUrl = (): string => {
   return `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
 };
 
+const resolveWsUrl = (apiUrl: string, path: string): string => {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (apiUrl.startsWith('/')) {
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const basePath = apiUrl.replace(/\/$/, '');
+    return `${wsProtocol}://${window.location.host}${basePath}${normalizedPath}`;
+  }
+  const parsed = new URL(apiUrl);
+  const wsProtocol = parsed.protocol === 'https:' ? 'wss' : 'ws';
+  const basePath = parsed.pathname.replace(/\/$/, '');
+  return `${wsProtocol}://${parsed.host}${basePath}${normalizedPath}`;
+};
+
+const apiUrl = resolveApiUrl();
+
 export const ENV = {
-  API_URL: resolveApiUrl(),
+  API_URL: apiUrl,
   APP_NAME: import.meta.env.VITE_APP_NAME || 'bugX',
+  getWsUrl: (path: string) => resolveWsUrl(apiUrl, path),
 };

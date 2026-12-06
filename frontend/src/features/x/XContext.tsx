@@ -231,6 +231,16 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     return localStorage.getItem('x_active_conversation_id');
   });
 
+  const conversationsRef = useRef(conversations);
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  const activeConversationIdRef = useRef(activeConversationId);
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
+
   const selectConversation = useCallback((id: string) => {
     const conv = conversations.find(c => c.id === id);
     if (!conv) return;
@@ -295,11 +305,12 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   // Load conversation when problemSlug changes
   useEffect(() => {
     if (!problemSlug) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset active chat when leaving a problem context
       setMessages([]);
       setActiveConversationId(null);
       return;
     }
-    const slugConvs = conversations.filter(c => c.problemSlug === problemSlug);
+    const slugConvs = conversationsRef.current.filter(c => c.problemSlug === problemSlug);
     if (slugConvs.length === 0) {
       const newId = Math.random().toString(36).slice(2);
       const defaultConv: XConversation = {
@@ -319,7 +330,7 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
       localStorage.setItem('x_active_conversation_id', newId);
       setMessages([]);
     } else {
-      const active = slugConvs.find(c => c.id === activeConversationId);
+      const active = slugConvs.find(c => c.id === activeConversationIdRef.current);
       if (active) {
         setMessages(active.messages);
       } else {
@@ -334,6 +345,7 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   // Sync active conversation when messages changes
   useEffect(() => {
     if (!activeConversationId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- persist updated message list to conversation history
     setConversations(prev => {
       const next = prev.map(c => {
         if (c.id === activeConversationId) {

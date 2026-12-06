@@ -346,7 +346,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       keybindingContext: undefined,
       contextMenuGroupId: 'navigation',
       contextMenuOrder: 1.4,
-      run: (ed: any) => {
+      run: (ed: Parameters<OnMount>[0]) => {
         const selection = ed.getSelection();
         const model = ed.getModel();
         let targetCode = ed.getValue();
@@ -362,7 +362,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setCursorPos({ line: e.position.lineNumber, column: e.position.column });
     });
 
-    editor.onDidChangeCursorSelection((e: any) => {
+    editor.onDidChangeCursorSelection((e) => {
       const selection = e.selection;
       const model = editor.getModel();
       if (selection && model && !selection.isEmpty()) {

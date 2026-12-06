@@ -217,6 +217,7 @@ async def test_redis_cache_candidates(mock_redis_patch, monkeypatch):
     
     # DB mock
     mock_session = AsyncMock()
+    mock_session.add = MagicMock()
     mock_res = MagicMock()
     mock_res.scalar_one_or_none.return_value = None
     mock_session.execute.return_value = mock_res
@@ -242,6 +243,7 @@ async def test_conservative_parallel_detail_fetching(mock_redis_patch, monkeypat
     
     # DB Mock
     mock_session = AsyncMock()
+    mock_session.add = MagicMock()
     mock_res = MagicMock()
     mock_res.scalar_one_or_none.return_value = None
     mock_session.execute.return_value = mock_res
@@ -331,6 +333,7 @@ async def test_circuit_breaker_blocks_outages(mock_redis_patch, monkeypatch):
     
     # DB Mock
     mock_session = AsyncMock()
+    mock_session.add = MagicMock()
     mock_res = MagicMock()
     mock_res.scalar_one_or_none.return_value = None
     mock_session.execute.return_value = mock_res

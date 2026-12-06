@@ -64,7 +64,7 @@ const [isRunning, setIsRunning] = useState(false);
   const [prevHeight, setPrevHeight] = useState(340);
 
   const handleCollapse = () => {
-    let nextHeight = 340;
+    let nextHeight: number;
     if (testPanelHeight > 40) {
       setPrevHeight(testPanelHeight);
       nextHeight = 40;
@@ -82,7 +82,7 @@ const [isRunning, setIsRunning] = useState(false);
     const handleHeight = 12;
     const maxTestHeight = Math.max(200, containerHeight - editorMinHeight - handleHeight);
 
-    let nextHeight = 340;
+    let nextHeight: number;
     if (testPanelHeight >= maxTestHeight - 10) {
       nextHeight = prevHeight < maxTestHeight - 10 && prevHeight > 40 ? prevHeight : 340;
     } else {

@@ -130,12 +130,9 @@ async def test_battle_lifecycle(client: AsyncClient, db: AsyncSession):
     assert gdata3["status"] == "active"
     assert gdata3["start_time"] is not None
 
-    # 4. Update progress - Player 0 (Host) updates score and solved status
+    # 4. Update progress - Player 0 (Host) updates code/lang; server owns score/solved/attempts
     update_payload = {
         "player_index": 0,
-        "score": 150,
-        "solved": True,
-        "attempts": 2,
         "code": "const solve = () => {};",
         "lang": "javascript"
     }
@@ -147,6 +144,7 @@ async def test_battle_lifecycle(client: AsyncClient, db: AsyncSession):
     p0 = (await db.execute(p0_stmt)).scalars().first()
     p0.score = 150
     p0.solved = True
+    p0.attempts = 2
     from datetime import datetime, timezone
     p0.solved_at = datetime.now(timezone.utc)
     db.add(p0)

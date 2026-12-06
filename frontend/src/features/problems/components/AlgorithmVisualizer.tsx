@@ -874,6 +874,7 @@ export const AlgorithmVisualizer: React.FC = () => {
   // ─── Re-run initialization when algorithm or inputs change ────────────────
   useEffect(() => {
     if (algo === 'linked_list_reverse') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- regenerate deterministic step list when visualizer inputs change
       initLLSimulation(inputValue);
     } else if (algo === 'binary_search') {
       initBSSimulation(inputValue, targetValue);
@@ -890,7 +891,6 @@ export const AlgorithmVisualizer: React.FC = () => {
     } else if (algo === 'fibonacci') {
       initFibSimulation(fibN);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [algo, inputValue, targetValue, fibN]);
 
   // ─── Computed max steps ────────────────────────────────────────────────────
@@ -1186,7 +1186,7 @@ export const AlgorithmVisualizer: React.FC = () => {
     );
   };
 
-  const renderStackCanvas = (_compact: boolean) => {
+  const renderStackCanvas = () => {
     if (!currentStep) return null;
     const step = currentStep as StackStep;
     const maxDisplay = 8;
@@ -1234,7 +1234,7 @@ export const AlgorithmVisualizer: React.FC = () => {
     );
   };
 
-  const renderQueueCanvas = (_compact: boolean) => {
+  const renderQueueCanvas = () => {
     if (!currentStep) return null;
     const step = currentStep as QueueStep;
     const isDequeuing = step.operation === 'dequeue';
@@ -1289,7 +1289,7 @@ export const AlgorithmVisualizer: React.FC = () => {
     );
   };
 
-  const renderFibCanvas = (_compact: boolean) => {
+  const renderFibCanvas = () => {
     if (!currentStep) return null;
     const step = currentStep as FibStep;
     const cells = Array.from({ length: step.n + 1 }, (_, i) => i);
@@ -1342,9 +1342,9 @@ export const AlgorithmVisualizer: React.FC = () => {
       case 'bubble_sort': return renderBubbleSortCanvas(compact);
       case 'merge_sort': return renderMergeSortCanvas(compact);
       case 'quick_sort': return renderQuickSortCanvas(compact);
-      case 'stack_ops': return renderStackCanvas(compact);
-      case 'queue_ops': return renderQueueCanvas(compact);
-      case 'fibonacci': return renderFibCanvas(compact);
+      case 'stack_ops': return renderStackCanvas();
+      case 'queue_ops': return renderQueueCanvas();
+      case 'fibonacci': return renderFibCanvas();
       default: return null;
     }
   };
