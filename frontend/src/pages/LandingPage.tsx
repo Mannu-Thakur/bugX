@@ -144,20 +144,13 @@ const getTopicIcon = (slug: string) => {
 };
 
 /* ─── Real Leaderboard Loader ─── */
-const LeaderboardPreview: React.FC = () => {
-  const { data: entries = [], isLoading } = useQuery<LeaderboardEntry[]>({
-    queryKey: ['leaderboard', 'all'],
-    queryFn: async () => {
-      try {
-        return await api.leaderboard.get('all');
-      } catch {
-        return [];
-      }
-    },
-    staleTime: 30000,
-    retry: 0,
-  });
+interface LeaderboardPreviewProps {
+  entries: LeaderboardEntry[];
+  isLoading: boolean;
+  isError: boolean;
+}
 
+const LeaderboardPreview: React.FC<LeaderboardPreviewProps> = ({ entries = [], isLoading, isError }) => {
   const topFive = entries.slice(0, 5);
 
   return (
@@ -182,6 +175,11 @@ const LeaderboardPreview: React.FC = () => {
             </div>
           ))}
         </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-8 text-center text-xs text-rose-400 animate-fade-in">
+          <Trophy className="h-5 w-5 mb-2 text-rose-500/70" />
+          <span>Unable to reach leaderboard service</span>
+        </div>
       ) : topFive.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-8 text-center text-xs text-gray-600 animate-fade-in">
           <Trophy className="h-5 w-5 mb-2 text-gray-700 animate-pulse" />
@@ -198,7 +196,7 @@ const LeaderboardPreview: React.FC = () => {
                 {player.username}
               </span>
               <span className="font-mono text-xs text-gray-400 group-hover:text-gray-300 transition-colors">
-                {player.score.toLocaleString()} ELO
+                {player.score.toLocaleString()} PTS
               </span>
               <span className="font-mono text-[10px] font-bold text-[#B9C8FF] bg-[#4F7DFF]/10 px-2 py-0.5 rounded-md group-hover:bg-[#4F7DFF]/15 transition-colors">
                 {player.solved} solved
@@ -211,7 +209,7 @@ const LeaderboardPreview: React.FC = () => {
   );
 };
 
-/* ─── AI Judge Live Typing Mock Showcase ─── */
+/* ─── AI Judge Live Preview Format ─── */
 const AIMatchReportShowcase: React.FC = () => {
   const [text, setText] = useState('');
   const [isTyping, setIsTyping] = useState(true);
@@ -220,16 +218,15 @@ const AIMatchReportShowcase: React.FC = () => {
     if (!isTyping) return;
 
     const lines = [
-      "⚡ AI Match Verdict: Analysis complete.",
+      "AI Match Analysis Stream (Illustrative Format):",
       "",
-      "🏆 WINNER ANALYSIS (priya_jha):",
-      "• Code complexity: O(N) time, O(1) space.",
-      "• Approach: Optimized dual-pointer in-place.",
-      "💡 Tip: Excellent boundary case handling.",
+      "WINNER EVALUATION (Player 1):",
+      "• Time Complexity: Verified against submitted code.",
+      "• Space Complexity: Evaluated against problem constraints.",
+      "• Feedback: Generated dynamically by configured AI model.",
       "",
-      "❌ RUNNER UP ANALYSIS (mkt2016):",
-      "• Status: Empty submission or compile failure.",
-      "💡 Advice: Focus on parsing base inputs first."
+      "RUNNER-UP COACHING (Player 2):",
+      "• Actionable hints tailored to actual failed test cases."
     ];
 
     let currentLine = 0;
@@ -328,6 +325,33 @@ export const LandingPage: React.FC = () => {
     queryFn: api.stats.overview,
     staleTime: 30000,
   });
+
+  const {
+    data: leaderboardEntries = [],
+    isLoading: isLeaderboardLoading,
+    isError: isLeaderboardError,
+  } = useQuery<LeaderboardEntry[]>({
+    queryKey: ['leaderboard', 'all'],
+    queryFn: () => api.leaderboard.get('all'),
+    staleTime: 30000,
+    retry: 0,
+  });
+
+  const spotlightSummary = overviewStats?.recentProblems?.[0];
+  const { data: spotlightProblem, isLoading: isSpotlightLoading } = useQuery({
+    queryKey: ['problems', 'detail', spotlightSummary?.slug],
+    queryFn: () => api.problems.get(spotlightSummary!.slug),
+    enabled: !!spotlightSummary?.slug,
+    staleTime: 60000,
+    retry: 0,
+  });
+
+  const topLeaderboardPlayer = leaderboardEntries[0] ?? null;
+  const heroProblem = spotlightProblem ?? spotlightSummary ?? null;
+  const heroTemplate = spotlightProblem?.templates?.find((t) => t.language === 'javascript')
+    ?? spotlightProblem?.templates?.[0];
+  const heroSampleCase = spotlightProblem?.sample_test_cases?.[0];
+  const heroTopics = topics.slice(0, 4);
 
   const { data: userStats } = useUserStats();
 
@@ -507,73 +531,102 @@ export const LandingPage: React.FC = () => {
                 willChange: 'transform'
               }}
             >
-              {/* Card 1: Center - Problem Detail Card */}
-              <div className="absolute z-10 w-[280px] sm:w-[320px] rounded-xl border border-white/[0.08] bg-[#0E1118]/90 p-5 shadow-2xl animate-showcase-float-1">
-                <div className="flex items-center justify-between mb-3.5">
-                  <span className="text-[9px] font-bold text-gray-500 uppercase tracking-widest font-mono">PROBLEM #104</span>
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">Medium</span>
-                </div>
-                <h3 className="text-sm font-bold text-gray-100 mb-1">Reverse Linked List II</h3>
-                <div className="flex items-center gap-3 text-[10px] text-gray-500 mb-4 font-mono">
-                  <span>68.2% Accept</span>
-                  <span>·</span>
-                  <span>142 Solves</span>
-                </div>
+              {/* Card 1: Center - Live Catalog Problem Card */}
+              <div className="absolute mt-3 z-10 w-[280px] sm:w-[320px] rounded-xl border border-white/[0.08] bg-[#0E1118]/90 p-5 shadow-2xl animate-showcase-float-1">
+                {heroProblem ? (
+                  <>
+                    <div className="flex items-center justify-between mb-3.5">
+                      <span className="text-[9px] font-bold text-gray-500 uppercase tracking-widest font-mono">
+                        LIVE CATALOG
+                      </span>
+                      <span className={cn(
+                        "px-2 py-0.5 rounded-full text-[9px] font-bold border",
+                        heroProblem.difficulty === 'HARD'
+                          ? "bg-rose-500/10 text-rose-400 border-rose-500/20"
+                          : heroProblem.difficulty === 'MEDIUM'
+                          ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                          : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                      )}>
+                        {heroProblem.difficulty}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-bold text-gray-100 mb-1 truncate">{heroProblem.title}</h3>
+                    <div className="flex items-center gap-3 text-[10px] text-gray-500 mb-4 font-mono">
+                      <span>{(heroProblem.acceptance_rate ?? 0).toFixed(1)}% Accept</span>
+                      <span>·</span>
+                      <span>{heroProblem.score_base} PTS</span>
+                    </div>
 
-                {/* mini tabs */}
-                <div className="flex border-b border-white/[0.04] mb-3">
-                  <button
-                    onClick={() => setActiveTab('editor')}
-                    className={cn(
-                      "text-[10px] pb-1.5 font-bold mr-4 border-b transition-colors cursor-pointer",
-                      activeTab === 'editor' ? "border-[#4F7DFF] text-white" : "border-transparent text-gray-500"
-                    )}
-                  >
-                    solution.js
-                  </button>
-                  <button
-                    onClick={() => setActiveTab('cases')}
-                    className={cn(
-                      "text-[10px] pb-1.5 font-bold border-b transition-colors cursor-pointer",
-                      activeTab === 'cases' ? "border-[#4F7DFF] text-white" : "border-transparent text-gray-500"
-                    )}
-                  >
-                    Test Cases
-                  </button>
-                </div>
+                    {/* mini tabs */}
+                    <div className="flex border-b border-white/[0.04] mb-3">
+                      <button
+                        onClick={() => setActiveTab('editor')}
+                        className={cn(
+                          "text-[10px] pb-1.5 font-bold mr-4 border-b transition-colors cursor-pointer",
+                          activeTab === 'editor' ? "border-[#4F7DFF] text-white" : "border-transparent text-gray-500"
+                        )}
+                      >
+                        {heroTemplate?.language || 'template'}
+                      </button>
+                      <button
+                        onClick={() => setActiveTab('cases')}
+                        className={cn(
+                          "text-[10px] pb-1.5 font-bold border-b transition-colors cursor-pointer",
+                          activeTab === 'cases' ? "border-[#4F7DFF] text-white" : "border-transparent text-gray-500"
+                        )}
+                      >
+                        Test Cases
+                      </button>
+                    </div>
 
-                {activeTab === 'editor' ? (
-                  <pre className="text-[10px] font-mono text-gray-400 leading-relaxed bg-[#06080c]/50 p-2.5 rounded border border-white/[0.03] overflow-hidden">
-                    <code>{`function reverse(head, l, r) {
-  let dummy = new Node(0);
-  dummy.next = head;
-  let pre = dummy;
-  // ...
-  return dummy.next;
-}`}</code>
-                  </pre>
+                    {activeTab === 'editor' ? (
+                      <pre className="text-[10px] font-mono text-gray-400 leading-relaxed bg-[#06080c]/50 p-2.5 rounded border border-white/[0.03] overflow-hidden max-h-[96px]">
+                        <code>{((heroTemplate?.template_code || heroTemplate?.source_code || '// Loading starter code...').split('\n').slice(0, 5).join('\n'))}</code>
+                      </pre>
+                    ) : (
+                      <div className="text-[10px] space-y-1.5 bg-[#06080c]/50 p-2.5 rounded border border-white/[0.03]">
+                        {heroSampleCase ? (
+                          <>
+                            <div className="flex justify-between gap-2"><span className="text-gray-500 shrink-0">Input:</span><span className="font-mono text-gray-400 truncate">{heroSampleCase.input}</span></div>
+                            <div className="flex justify-between gap-2"><span className="text-gray-500 shrink-0">Expected:</span><span className="font-mono text-emerald-400 truncate">{heroSampleCase.expected_output}</span></div>
+                          </>
+                        ) : (
+                          <div className="text-gray-500">No sample case published.</div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 ) : (
-                  <div className="text-[10px] space-y-1.5 bg-[#06080c]/50 p-2.5 rounded border border-white/[0.03]">
-                    <div className="flex justify-between"><span className="text-gray-500">Input:</span><span className="font-mono text-gray-400">head = [1,2,3,4,5]</span></div>
-                    <div className="flex justify-between"><span className="text-gray-500">Expected:</span><span className="font-mono text-emerald-400">[1,4,3,2,5]</span></div>
+                  <div className="space-y-3 py-4 animate-pulse">
+                    <div className="h-3 w-24 bg-white/[0.05] rounded" />
+                    <div className="h-4 w-40 bg-white/[0.06] rounded" />
+                    <div className="h-20 w-full bg-white/[0.03] rounded" />
                   </div>
                 )}
               </div>
 
-              {/* Card 2: Floating - Leaderboard Snippet */}
-              <div className="absolute top-2 -left-2 sm:left-4 z-20 w-[170px] rounded-lg border border-white/[0.06] bg-[#0E1118]/85 p-3.5 shadow-xl animate-showcase-float-2">
+              {/* Card 2: Floating - Live Leaderboard Snippet */}
+              <div className="absolute -top-8 -left-2 sm:left-2 z-20 w-[180px] rounded-lg border border-white/[0.06] bg-[#0E1118]/85 p-3.5 shadow-xl animate-showcase-float-2">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[8px] font-bold text-gray-500 uppercase tracking-widest">LEADERBOARD</span>
                   <Trophy className="w-3.5 h-3.5 text-amber-500" />
                 </div>
-                <div className="flex items-baseline gap-1">
-                  <span className="text-lg font-bold text-white font-mono">#24</span>
-                  <span className="text-[9px] text-gray-500">Global Rank</span>
-                </div>
-                <div className="flex justify-between items-center mt-2.5 pt-2 border-t border-white/[0.04]">
-                  <span className="text-[9px] text-gray-400 font-mono">1,824 ELO</span>
-                  <span className="text-[8px] font-bold text-emerald-400 bg-emerald-500/10 px-1 rounded font-mono">+35 Today</span>
-                </div>
+                {topLeaderboardPlayer ? (
+                  <>
+                    <div className="flex items-baseline gap-1.5 min-w-0">
+                      <span className="text-lg font-bold text-white font-mono">#{topLeaderboardPlayer.rank}</span>
+                      <span className="text-[10px] text-gray-300 font-semibold truncate">{topLeaderboardPlayer.username}</span>
+                    </div>
+                    <div className="flex justify-between items-center mt-2.5 pt-2 border-t border-white/[0.04]">
+                      <span className="text-[9px] text-gray-400 font-mono">{topLeaderboardPlayer.score.toLocaleString()} PTS</span>
+                      <span className="text-[8px] font-bold text-emerald-400 bg-emerald-500/10 px-1 rounded font-mono">{topLeaderboardPlayer.solved} solved</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[10px] text-gray-500 py-1 font-mono">
+                    {isLeaderboardLoading ? 'Loading board...' : 'No ranked players yet'}
+                  </div>
+                )}
               </div>
 
               {/* Card 3: Floating - Arena Status */}
@@ -587,49 +640,55 @@ export const LandingPage: React.FC = () => {
                 </div>
                 <p className="text-[11px] font-semibold text-gray-300 leading-tight">Ranked Match</p>
                 <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-white/[0.04]">
-                  <span className="text-[10px] text-gray-400 font-mono">5 min</span>
+                  <span className="text-[10px] text-gray-400 font-mono">Live WS</span>
                   <span className="text-gray-600">·</span>
-                  <span className="text-[10px] text-amber-400 font-bold font-mono">ELO Ranked</span>
+                  <span className="text-[10px] text-amber-400 font-bold font-mono">Score Ranked</span>
                 </div>
               </div>
 
-              {/* Card 4: Floating - Topic Tags */}
+              {/* Card 4: Floating - Live Topics */}
               <div className="absolute bottom-6 right-2 sm:right-10 z-20 w-[160px] rounded-lg border border-white/[0.06] bg-[#0E1118]/80 p-3 shadow-xl animate-showcase-float-2">
                 <div className="flex gap-1.5 flex-wrap">
-                  {['Dynamic Prog.', 'Graphs', 'Trees', 'Arrays'].map((tag, i) => (
-                    <span
-                      key={tag}
-                      className={cn(
-                        "text-[9px] px-2 py-0.5 rounded-full border font-semibold",
-                        i === 0 ? "bg-rose-500/10 text-rose-400 border-rose-500/20" :
-                        i === 1 ? "bg-purple-500/10 text-purple-400 border-purple-500/20" :
-                        i === 2 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
-                        "bg-blue-500/10 text-blue-400 border-blue-500/20"
-                      )}
-                    >
-                      {tag}
+                  {heroTopics.length > 0 ? (
+                    heroTopics.map((topicItem, i) => (
+                      <span
+                        key={topicItem.id}
+                        className={cn(
+                          "text-[9px] px-2 py-0.5 rounded-full border font-semibold",
+                          i === 0 ? "bg-rose-500/10 text-rose-400 border-rose-500/20" :
+                          i === 1 ? "bg-purple-500/10 text-purple-400 border-purple-500/20" :
+                          i === 2 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
+                          "bg-blue-500/10 text-blue-400 border-blue-500/20"
+                        )}
+                      >
+                        {topicItem.name}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[9px] text-gray-500 font-mono">
+                      {isTopicsLoading ? 'Loading topics...' : 'Topics synced live'}
                     </span>
-                  ))}
+                  )}
                 </div>
               </div>
 
-              {/* Card 5: Floating - Submission Result */}
-              <div className="absolute -bottom-4 left-6 sm:left-14 z-20 w-[170px] rounded-lg border border-[#10b981]/30 bg-[#0E1118]/85 p-3 shadow-xl animate-showcase-float-3">
+              {/* Card 5: Floating - Live Catalog Stats */}
+              <div className="absolute -bottom-4 left-6 sm:left-14 z-20 w-[180px] rounded-lg border border-[#10b981]/30 bg-[#0E1118]/85 p-3 shadow-xl animate-showcase-float-3">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[8px] font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" />
-                    ACCEPTED
+                    LIVE CATALOG
                   </span>
-                  <span className="text-[8px] font-mono text-gray-500">12/12 Passed</span>
+                  <span className="text-[8px] font-mono text-gray-500">4 Languages</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-white/[0.04]">
                   <div>
-                    <p className="text-[8px] text-gray-500 font-mono">RUNTIME</p>
-                    <p className="text-xs font-bold text-white font-mono">96 ms</p>
+                    <p className="text-[8px] text-gray-500 font-mono">PROBLEMS</p>
+                    <p className="text-xs font-bold text-white font-mono">{overviewStats?.totalProblems ?? 0}</p>
                   </div>
                   <div>
-                    <p className="text-[8px] text-gray-500 font-mono">MEMORY</p>
-                    <p className="text-xs font-bold text-white font-mono">14.2 MB</p>
+                    <p className="text-[8px] text-gray-500 font-mono">TOPICS</p>
+                    <p className="text-xs font-bold text-white font-mono">{overviewStats?.totalTopics ?? 0}</p>
                   </div>
                 </div>
               </div>
@@ -803,53 +862,60 @@ export const LandingPage: React.FC = () => {
       {/* ═══════════════════ FEATURED PROBLEM INTERACTIVE ═══════════════════ */}
       <section className="py-24 border-b border-white/[0.03]">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10">
-          <div className="grid gap-12 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
-            
-            <ScrollReveal className="space-y-6">
-              <div className="space-y-3">
-                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500">Practice Spotlight</p>
-                <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">Reverse Linked List</h2>
-              </div>
-              <p className="text-xs sm:text-sm text-gray-500 leading-relaxed">
-                Reverse a singly linked list. Given the head of a singly linked list, reverse the list, and return the reversed list. A clean, classic pointer problem that tests your reference manipulations.
-              </p>
-              <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-gray-400">
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px]">Medium</span>
-                <span>·</span>
-                <span>68.2% Acceptance</span>
-                <span>·</span>
-                <span className="text-gray-600">Tagged: Amazon, Google, Microsoft</span>
-              </div>
-              <Link to="/problems/reverse-linked-list" className="block w-fit">
-                <Button variant="primary" className="h-10 rounded-lg px-5 text-xs font-semibold bg-[#4F7DFF] hover:bg-[#5f8aff] text-white transition-all cursor-pointer">
-                  Open Problem
-                </Button>
-              </Link>
-            </ScrollReveal>
+          {heroProblem ? (
+            <div className="grid gap-12 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
+              <ScrollReveal className="space-y-6">
+                <div className="space-y-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500">Practice Spotlight</p>
+                  <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">{heroProblem.title}</h2>
+                </div>
+                <p className="text-xs sm:text-sm text-gray-500 leading-relaxed line-clamp-3">
+                  {spotlightProblem?.description
+                    ? spotlightProblem.description.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+                    : 'Solve this challenge live in Python, JavaScript, C++, or Java with real-time execution and instant test verification.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-gray-400">
+                  <span className={cn(
+                    "px-2 py-0.5 rounded-full border text-[10px]",
+                    heroProblem.difficulty === 'HARD'
+                      ? "bg-rose-500/10 text-rose-400 border-rose-500/20"
+                      : heroProblem.difficulty === 'MEDIUM'
+                      ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                      : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                  )}>
+                    {heroProblem.difficulty}
+                  </span>
+                  <span>·</span>
+                  <span>{(heroProblem.acceptance_rate ?? 0).toFixed(1)}% Acceptance</span>
+                  {heroProblem.tags?.length > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-gray-600">
+                        Tagged: {heroProblem.tags.map((t) => t.name).join(', ')}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <Link to={`/problems/${heroProblem.slug}`} className="block w-fit">
+                  <Button variant="primary" className="h-10 rounded-lg px-5 text-xs font-semibold bg-[#4F7DFF] hover:bg-[#5f8aff] text-white transition-all cursor-pointer">
+                    Open Problem
+                  </Button>
+                </Link>
+              </ScrollReveal>
 
-            <ScrollReveal delay={120} className="w-full">
-              <pre className="text-xs font-mono text-gray-400 leading-relaxed bg-[#0E1118]/60 p-5 rounded-xl border border-white/[0.05] overflow-x-auto shadow-2xl">
-                <code>{`/**
- * Definition for singly-linked list.
- * function ListNode(val, next) {
- *     this.val = (val===undefined ? 0 : val)
- *     this.next = (next===undefined ? null : next)
- * }
- */
-var reverseList = function(head) {
-  let prev = null;
-  let curr = head;
-  while (curr !== null) {
-    let nextTemp = curr.next;
-    curr.next = prev;
-    prev = curr;
-    curr = nextTemp;
-  }
-  return prev;
-};`}</code>
-              </pre>
-            </ScrollReveal>
-          </div>
+              <ScrollReveal delay={120} className="w-full">
+                <pre className="text-xs font-mono text-gray-400 leading-relaxed bg-[#0E1118]/60 p-5 rounded-xl border border-white/[0.05] overflow-x-auto shadow-2xl">
+                  <code>
+                    {heroTemplate?.template_code || heroTemplate?.source_code || (isSpotlightLoading ? '// Loading live template...' : '// Open problem in editor to start coding')}
+                  </code>
+                </pre>
+              </ScrollReveal>
+            </div>
+          ) : (
+            <div className="text-center py-8 text-xs text-gray-500">
+              {isOverviewLoading ? 'Loading featured problem...' : 'No published problems in catalog yet.'}
+            </div>
+          )}
         </div>
       </section>
 
@@ -918,7 +984,11 @@ var reverseList = function(head) {
             </ScrollReveal>
 
             <ScrollReveal delay={120}>
-              <LeaderboardPreview />
+              <LeaderboardPreview
+                entries={leaderboardEntries}
+                isLoading={isLeaderboardLoading}
+                isError={isLeaderboardError}
+              />
             </ScrollReveal>
           </div>
         </div>

@@ -1,5 +1,8 @@
 import React, { useState, useRef, useEffect, startTransition } from 'react';
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react';
+import { ensureMonacoLocalLoader } from '../../../shared/lib/monacoLoader';
+
+ensureMonacoLocalLoader();
 import { RotateCcw, ChevronDown, Lightbulb, Maximize2, Play, CloudUpload, StickyNote, BookOpen, Sparkles } from 'lucide-react';
 import { cn } from '../../../shared/lib/cn';
 import { useX } from '../../x/XContext';

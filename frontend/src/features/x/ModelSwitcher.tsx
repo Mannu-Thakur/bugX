@@ -19,8 +19,7 @@ export const ModelSwitcher: React.FC = () => {
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  const isModelUsable = (isPlatformFree?: boolean, providerId?: string): boolean => {
-    if (isPlatformFree) return true;
+  const isModelUsable = (_isPlatformFree?: boolean, providerId?: string): boolean => {
     if (providerId) return !!getEffectiveKey(providerId as Parameters<typeof getEffectiveKey>[0]);
     return false;
   };

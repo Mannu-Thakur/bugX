@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useX } from '../x/XContext';
-import { getModelById, type ProviderId } from '../x/xModels';
+import { completeWithFallback, parseJsonFromAI } from '../x/aiClient';
 import type {
   InterviewQuestion,
   InterviewAnswer,
@@ -21,102 +21,22 @@ function generateId() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-async function callAI(
-  provider: NonNullable<ReturnType<typeof getModelById>>['provider'],
-  model: NonNullable<ReturnType<typeof getModelById>>['model'],
-  apiKey: string,
-  systemPrompt: string,
-  userPrompt: string
-): Promise<string> {
-  let resultText: string;
-
-  if (provider.id === 'anthropic') {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': 'true',
-      },
-      body: JSON.stringify({
-        model: model.id,
-        max_tokens: 2000,
-        messages: [{ role: 'user', content: `${systemPrompt}\n\n${userPrompt}` }],
-      }),
-    });
-    if (!response.ok) {
-      const err = await response.text();
-      throw new Error(`Anthropic error: ${response.status} - ${err}`);
-    }
-    const data = await response.json();
-    resultText = data.content?.[0]?.text || '';
-  } else {
-    // Build provider-specific extra headers
-    const extraHeaders: Record<string, string> = {};
-    if (provider.id === 'openrouter') {
-      extraHeaders['HTTP-Referer'] = 'https://bugx.dev';
-      extraHeaders['X-Title'] = 'BugX';
-    }
-
-    const response = await fetch(provider.apiEndpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        ...extraHeaders,
-      },
-      body: JSON.stringify({
-        model: model.id,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        max_tokens: 2000,
-        temperature: 0.7,
-      }),
-    });
-    if (!response.ok) {
-      const err = await response.text();
-      throw new Error(`API error: ${response.status} - ${err}`);
-    }
-    const data = await response.json();
-    resultText = data.choices?.[0]?.message?.content || '';
-  }
-
-  return resultText;
-}
-
-function parseJSON<T>(text: string): T {
-  let cleaned = text.trim();
-  const codeBlockMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-  if (codeBlockMatch) cleaned = codeBlockMatch[1];
-  // Strip any leading/trailing non-JSON chars
-  const jsonStart = cleaned.indexOf('[') !== -1 && cleaned.indexOf('{') !== -1
-    ? Math.min(cleaned.indexOf('['), cleaned.indexOf('{'))
-    : cleaned.indexOf('[') !== -1
-    ? cleaned.indexOf('[')
-    : cleaned.indexOf('{');
-  const jsonEnd = Math.max(cleaned.lastIndexOf(']'), cleaned.lastIndexOf('}'));
-  if (jsonStart >= 0 && jsonEnd >= 0) {
-    cleaned = cleaned.slice(jsonStart, jsonEnd + 1);
-  }
-  return JSON.parse(cleaned) as T;
-}
-
 // ─────────────────────────────────────────────────────────────
 //  Hook
 // ─────────────────────────────────────────────────────────────
 export function useInterviewAI() {
   const { selectedModelId, getEffectiveKey } = useX();
 
-  const getAIClient = useCallback(() => {
-    const modelInfo = getModelById(selectedModelId);
-    if (!modelInfo) throw new Error('No AI model selected. Configure one in X Settings.');
-    const { model, provider } = modelInfo;
-    const apiKey = getEffectiveKey(provider.id as ProviderId);
-    if (!apiKey) throw new Error(`No API key for ${provider.name}. Configure one in X Settings.`);
-    return { model, provider, apiKey };
+  const runCompletion = useCallback(async (systemPrompt: string, userPrompt: string) => {
+    const { text } = await completeWithFallback({
+      selectedModelId,
+      getEffectiveKey,
+      messages: [{ role: 'user', content: userPrompt }],
+      systemPrompt,
+      maxTokens: 2000,
+      temperature: 0.7,
+    });
+    return text;
   }, [selectedModelId, getEffectiveKey]);
 
   // ── 1. Generate Questions ──────────────────────────────────
@@ -124,8 +44,6 @@ export function useInterviewAI() {
     config: InterviewConfig,
     context: SubmissionContext
   ): Promise<InterviewQuestion[]> => {
-    const { model, provider, apiKey } = getAIClient();
-
     const systemPrompt = `You are a senior FAANG interviewer conducting a ${config.mode.replace('_', ' ')} interview.
 Generate exactly ${config.questionCount} interview questions based on the candidate's solution.
 Return ONLY a JSON array (no markdown, no extra text) with this schema:
@@ -159,8 +77,8 @@ Memory: ${context.memoryKb !== null ? `${(context.memoryKb / 1024).toFixed(1)}MB
 
 Generate ${config.questionCount} interview questions.`;
 
-    const rawText = await callAI(provider, model, apiKey, systemPrompt, userPrompt);
-    const parsed = parseJSON<InterviewQuestion[]>(rawText);
+    const rawText = await runCompletion(systemPrompt, userPrompt);
+    const parsed = parseJsonFromAI<InterviewQuestion[]>(rawText);
 
     // Ensure all required fields exist
     return parsed.map((q, i) => ({
@@ -171,7 +89,7 @@ Generate ${config.questionCount} interview questions.`;
       hint: q.hint,
       expectedKeywords: q.expectedKeywords || [],
     }));
-  }, [getAIClient]);
+  }, [runCompletion]);
 
   // ── 2. Evaluate Answer ─────────────────────────────────────
   const evaluateAnswer = useCallback(async (
@@ -179,8 +97,6 @@ Generate ${config.questionCount} interview questions.`;
     answer: InterviewAnswer,
     session: Pick<InterviewSession, 'config' | 'submissionContext' | 'questions' | 'answers' | 'evaluations'>
   ): Promise<AnswerEvaluation> => {
-    const { model, provider, apiKey } = getAIClient();
-
     const systemPrompt = `You are a senior FAANG interviewer evaluating a candidate's answer.
 Return ONLY a JSON object (no markdown, no extra text) with this EXACT schema:
 {
@@ -226,8 +142,8 @@ Answer duration: ${answer.durationSec}s
 
 Evaluate the answer.`;
 
-    const rawText = await callAI(provider, model, apiKey, systemPrompt, userPrompt);
-    const parsed = parseJSON<AnswerEvaluation>(rawText);
+    const rawText = await runCompletion(systemPrompt, userPrompt);
+    const parsed = parseJsonFromAI<AnswerEvaluation>(rawText);
 
     return {
       questionId: question.id,
@@ -244,7 +160,7 @@ Evaluate the answer.`;
       score: Number(parsed.score ?? 5),
       nextDifficulty: parsed.nextDifficulty || 'same',
     };
-  }, [getAIClient]);
+  }, [runCompletion]);
 
   // ── 3. Generate Adaptive Follow-Up ────────────────────────
   const generateFollowUp = useCallback(async (
@@ -252,8 +168,6 @@ Evaluate the answer.`;
     lastEvaluation: AnswerEvaluation,
     context: SubmissionContext
   ): Promise<InterviewQuestion> => {
-    const { model, provider, apiKey } = getAIClient();
-
     const direction = lastEvaluation.nextDifficulty;
     const systemPrompt = `You are a FAANG interviewer. Generate ONE follow-up question.
 Return ONLY a JSON object (no markdown):
@@ -273,8 +187,8 @@ Candidate feedback: ${lastEvaluation.feedback}
 
 Generate an adaptive follow-up question.`;
 
-    const rawText = await callAI(provider, model, apiKey, systemPrompt, userPrompt);
-    const parsed = parseJSON<InterviewQuestion>(rawText);
+    const rawText = await runCompletion(systemPrompt, userPrompt);
+    const parsed = parseJsonFromAI<InterviewQuestion>(rawText);
 
     return {
       id: parsed.id || generateId(),
@@ -285,14 +199,12 @@ Generate an adaptive follow-up question.`;
       hint: parsed.hint,
       expectedKeywords: [],
     };
-  }, [getAIClient]);
+  }, [runCompletion]);
 
   // ── 4. Generate Report ─────────────────────────────────────
   const generateReport = useCallback(async (
     session: InterviewSession
   ): Promise<InterviewReport> => {
-    const { model, provider, apiKey } = getAIClient();
-
     if (session.evaluations.length === 0) {
       throw new Error('No evaluations to generate report from.');
     }
@@ -349,8 +261,8 @@ ${qaHistory}
 
 Generate a detailed interview report.`;
 
-    const rawText = await callAI(provider, model, apiKey, systemPrompt, userPrompt);
-    const parsed = parseJSON<Pick<InterviewReport, 'strengths' | 'weaknesses' | 'suggestedTopics' | 'recommendedProblems' | 'summary'>>(rawText);
+    const rawText = await runCompletion(systemPrompt, userPrompt);
+    const parsed = parseJsonFromAI<Pick<InterviewReport, 'strengths' | 'weaknesses' | 'suggestedTopics' | 'recommendedProblems' | 'summary'>>(rawText);
 
     // Determine badges
     const badges: BadgeId[] = [];
@@ -385,7 +297,7 @@ Generate a detailed interview report.`;
       detailedFeedback,
       summary: parsed.summary || 'Interview completed.',
     };
-  }, [getAIClient]);
+  }, [runCompletion]);
 
   return { generateQuestions, evaluateAnswer, generateFollowUp, generateReport };
 }

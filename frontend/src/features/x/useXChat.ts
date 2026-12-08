@@ -1,6 +1,9 @@
 import { useCallback } from 'react';
 import { useX } from './XContext';
-import { PROVIDERS, getModelById, type ProviderId } from './xModels';
+import { getModelById } from './xModels';
+import { streamWithFallback, summarizeError } from './aiClient';
+
+export { summarizeError };
 
 export interface ChatContext {
   code: string;
@@ -86,296 +89,6 @@ function expandCommandTemplate(template: string, ctx: ChatContext): string {
     .replace('{sampleInput}', ctx.sampleInput || 'No sample input');
 }
 
-// Ultra-minimal error summarizer that distills raw errors into short, clean phrases
-export function summarizeError(errInput: unknown, status?: number): string {
-  const raw = errInput instanceof Error ? errInput.message : String(errInput || '');
-  let msg = raw;
-
-  // If raw string contains JSON, try to extract error.message
-  if (raw.includes('{') && raw.includes('}')) {
-    try {
-      const match = raw.match(/\{[\s\S]+\}/);
-      if (match) {
-        const parsed = JSON.parse(match[0]);
-        msg = parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : null) || parsed.message || parsed.detail || raw;
-      }
-    } catch { /* ignore */ }
-  }
-
-  const lower = msg.toLowerCase();
-
-  // 1. Credits / Payment (402)
-  if (status === 402 || lower.includes('credit') || lower.includes('afford') || lower.includes('payment') || lower.includes('quota')) {
-    return 'Insufficient credits';
-  }
-
-  // 2. Rate limit (429)
-  if (status === 429 || lower.includes('rate limit') || lower.includes('tpd') || lower.includes('tpm') || lower.includes('too many requests')) {
-    const timeMatch = msg.match(/try again in ([0-9]+m[0-9.]*s?|[0-9]+\s*seconds?|[0-9]+\s*minutes?)/i);
-    if (timeMatch) {
-      const cleanTime = timeMatch[1].replace(/m[0-9.]*s/i, 'm');
-      return `Rate limit reached (Retry in ~${cleanTime})`;
-    }
-    return 'Rate limit exceeded';
-  }
-
-  // 3. API Key / Unauthorized (401 / 403)
-  if (status === 401 || status === 403 || lower.includes('api key') || lower.includes('unauthorized') || lower.includes('forbidden')) {
-    return 'Invalid or missing API key';
-  }
-
-  // 4. Model not found (404)
-  if (status === 404 || lower.includes('not found') || lower.includes('does not exist')) {
-    return 'Model unavailable';
-  }
-
-  // 5. Server error (500, 502, 503, 504)
-  if ((status && status >= 500) || lower.includes('bad gateway') || lower.includes('service unavailable') || lower.includes('overloaded')) {
-    return 'Provider server unavailable';
-  }
-
-  // 6. Network error
-  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('econnrefused')) {
-    return 'Network connection failed';
-  }
-
-  // 7. General cleanup: strip technical jargon, org IDs, URLs, token counts
-  let clean = msg
-    .replace(/API error \d+:\s*/gi, '')
-    .replace(/in organization `?org_\w+`?/gi, '')
-    .replace(/service tier `?\w+`?/gi, '')
-    .replace(/https?:\/\/\S+/gi, '')
-    .replace(/`[^`]+`/g, '')
-    .replace(/on tokens per day \(TPD\):.*/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!clean) return 'Request failed';
-  if (clean.length > 60) clean = clean.slice(0, 57) + '...';
-  return clean;
-}
-
-// Extract a clean, human-readable message from raw API error responses
-function parseApiErrorResponse(status: number, errBody: string): string {
-  return summarizeError(errBody, status);
-}
-
-// Anthropic uses a different API format — handle it separately
-async function streamAnthropic(
-  messages: { role: string; content: string }[],
-  systemPrompt: string,
-  modelId: string,
-  apiKey: string,
-  onToken: (token: string) => void,
-  signal: AbortSignal,
-  endpoint = '/proxy/anthropic/v1/messages',
-  directEndpoint = 'https://api.anthropic.com/v1/messages'
-): Promise<void> {
-  const reqHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-api-key': apiKey.trim(),
-    'anthropic-version': '2023-06-01',
-    'anthropic-dangerous-direct-browser-access': 'true',
-  };
-  const body = JSON.stringify({
-    model: modelId,
-    max_tokens: 4096,
-    system: systemPrompt,
-    messages,
-    stream: true,
-  });
-
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: reqHeaders,
-      body,
-      signal,
-    });
-  } catch (err) {
-    if (directEndpoint && directEndpoint !== endpoint && !signal.aborted) {
-      response = await fetch(directEndpoint, {
-        method: 'POST',
-        headers: reqHeaders,
-        body,
-        signal,
-      });
-    } else {
-      throw err;
-    }
-  }
-
-  if (!response.ok) {
-    if (directEndpoint && directEndpoint !== endpoint && (response.status >= 500 || response.status === 404) && !signal.aborted) {
-      try {
-        const fallbackRes = await fetch(directEndpoint, {
-          method: 'POST',
-          headers: reqHeaders,
-          body,
-          signal,
-        });
-        if (fallbackRes.ok) {
-          response = fallbackRes;
-        }
-      } catch { /* proceed with original response */ }
-    }
-  }
-
-  if (!response.ok) {
-    const errBody = await response.text();
-    const cleanMsg = parseApiErrorResponse(response.status, errBody);
-    throw new Error(cleanMsg);
-  }
-
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-
-  // RAF-throttle: buffer tokens and flush at ~60fps for smooth streaming
-  let buffer = '';
-  let rafId: number | null = null;
-  const flush = () => {
-    if (buffer) { onToken(buffer); buffer = ''; }
-    rafId = null;
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    const lines = chunk.split('\n');
-    for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6).trim();
-        if (!data || data === '[DONE]') continue;
-        try {
-          const json = JSON.parse(data);
-          if (json.type === 'content_block_delta' && json.delta?.text) {
-            buffer += json.delta.text;
-            if (rafId === null) rafId = requestAnimationFrame(flush);
-          }
-        } catch { /* ignore parse errors */ }
-      }
-    }
-  }
-  // Flush any remaining buffered tokens
-  if (buffer) onToken(buffer);
-  if (rafId !== null) cancelAnimationFrame(rafId);
-}
-
-// OpenAI-compatible streaming (Groq, OpenAI, Gemini OpenAI-compat, DeepSeek, Qwen, OpenRouter, etc.)
-async function streamOpenAICompat(
-  endpoint: string,
-  messages: { role: string; content: string }[],
-  modelId: string,
-  apiKey: string,
-  onToken: (token: string) => void,
-  signal: AbortSignal,
-  extraHeaders?: Record<string, string>,
-  fallbackModels?: string[],
-  directEndpoint?: string
-): Promise<void> {
-  const body: Record<string, unknown> = {
-    model: modelId,
-    messages,
-    stream: true,
-    max_tokens: 4096,
-  };
-
-  // OpenRouter native model fallback — pass a models[] array so OpenRouter
-  // automatically retries the next model if the primary is unavailable
-  if (fallbackModels && fallbackModels.length > 0) {
-    body.models = [modelId, ...fallbackModels];
-  }
-
-  const reqHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${apiKey.trim()}`,
-    ...extraHeaders,
-  };
-
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: reqHeaders,
-      body: JSON.stringify(body),
-      signal,
-    });
-  } catch (err) {
-    if (directEndpoint && directEndpoint !== endpoint && !signal.aborted) {
-      response = await fetch(directEndpoint, {
-        method: 'POST',
-        headers: reqHeaders,
-        body: JSON.stringify(body),
-        signal,
-      });
-    } else {
-      throw err;
-    }
-  }
-
-  if (!response.ok) {
-    if (directEndpoint && directEndpoint !== endpoint && (response.status >= 500 || response.status === 404) && !signal.aborted) {
-      try {
-        const fallbackRes = await fetch(directEndpoint, {
-          method: 'POST',
-          headers: reqHeaders,
-          body: JSON.stringify(body),
-          signal,
-        });
-        if (fallbackRes.ok) {
-          response = fallbackRes;
-        }
-      } catch { /* proceed with original response */ }
-    }
-  }
-
-  if (!response.ok) {
-    const errBody = await response.text();
-    const cleanMsg = parseApiErrorResponse(response.status, errBody);
-    throw new Error(cleanMsg);
-  }
-
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-
-  // RAF-throttle: buffer tokens and flush at ~60fps for smooth streaming
-  let buffer = '';
-  let rafId: number | null = null;
-  const flush = () => {
-    if (buffer) { onToken(buffer); buffer = ''; }
-    rafId = null;
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    const lines = chunk.split('\n');
-    for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6).trim();
-        if (!data || data === '[DONE]') continue;
-        try {
-          const json = JSON.parse(data);
-          const token =
-            json.choices?.[0]?.delta?.content ||
-            json.choices?.[0]?.text ||
-            '';
-          if (token) {
-            buffer += token;
-            if (rafId === null) rafId = requestAnimationFrame(flush);
-          }
-        } catch { /* ignore parse errors */ }
-      }
-    }
-  }
-  // Flush any remaining buffered tokens
-  if (buffer) onToken(buffer);
-  if (rafId !== null) cancelAnimationFrame(rafId);
-}
-
 export function useXChat() {
   const {
     messages,
@@ -391,24 +104,88 @@ export function useXChat() {
     resolveCommand,
   } = useX();
 
+  const resolveSlashPrompt = useCallback(
+    (rawText: string, chatCtx: ChatContext): string => {
+      const commandMatch = rawText.match(/^(\/\w+)/);
+      if (commandMatch) {
+        const cmd = resolveCommand(commandMatch[1]);
+        if (cmd) return expandCommandTemplate(cmd.prompt, chatCtx);
+      }
+      return rawText;
+    },
+    [resolveCommand]
+  );
+
+  const runChatTurn = useCallback(
+    async (
+      assistantId: string,
+      history: { role: 'user' | 'assistant'; content: string }[],
+      chatCtx: ChatContext
+    ): Promise<void> => {
+      setIsStreaming(true);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      if (!getModelById(selectedModelId)) {
+        updateMessage(assistantId, {
+          content: 'Model not found. Please select a different model.',
+          isStreaming: false,
+          error: 'Model not found',
+        });
+        setIsStreaming(false);
+        abortControllerRef.current = null;
+        return;
+      }
+
+      let accumulated = '';
+      try {
+        const result = await streamWithFallback({
+          selectedModelId,
+          getEffectiveKey,
+          messages: history,
+          systemPrompt: buildSystemPrompt(chatCtx, rules.text),
+          maxTokens: 4096,
+          signal: controller.signal,
+          onToken: (delta) => {
+            accumulated += delta;
+            updateMessage(assistantId, { content: accumulated, isStreaming: true });
+          },
+          onFallback: (fromProvider, reason, toCandidate) => {
+            const fallbackNotice = `> ⚡ *${fromProvider.name} (${reason}). Switched to ${toCandidate.model.displayName}...*\n\n`;
+            accumulated = fallbackNotice;
+            updateMessage(assistantId, { content: fallbackNotice, isStreaming: true });
+          },
+        });
+        updateMessage(assistantId, {
+          content: accumulated,
+          isStreaming: false,
+          modelId: result.model.id,
+        });
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          updateMessage(assistantId, { isStreaming: false });
+          return;
+        }
+        updateMessage(assistantId, {
+          content: '',
+          isStreaming: false,
+          error: err instanceof Error ? err.message : summarizeError(err),
+        });
+      } finally {
+        setIsStreaming(false);
+        abortControllerRef.current = null;
+      }
+    },
+    [selectedModelId, getEffectiveKey, rules.text, updateMessage, setIsStreaming, abortControllerRef]
+  );
+
   const sendMessage = useCallback(
     async (userText: string, chatCtx: ChatContext): Promise<void> => {
       if (!userText.trim() || isStreaming) return;
 
-      // Resolve slash commands
-      let finalText = userText;
-      const commandMatch = userText.match(/^(\/\w+)/);
-      if (commandMatch) {
-        const cmd = resolveCommand(commandMatch[1]);
-        if (cmd) {
-          finalText = expandCommandTemplate(cmd.prompt, chatCtx);
-        }
-      }
-
-      // Add user message
+      const finalText = resolveSlashPrompt(userText, chatCtx);
       addMessage({ role: 'user', content: finalText });
 
-      // Add placeholder assistant message
       const assistantId = addMessage({
         role: 'assistant',
         content: '',
@@ -416,173 +193,14 @@ export function useXChat() {
         isStreaming: true,
       });
 
-      setIsStreaming(true);
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
+      const history = [
+        ...messages.map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+        { role: 'user' as const, content: finalText },
+      ];
 
-      const result = getModelById(selectedModelId);
-      if (!result) {
-        updateMessage(assistantId, {
-          content: 'Model not found. Please select a different model.',
-          isStreaming: false,
-          error: 'Model not found',
-        });
-        setIsStreaming(false);
-        return;
-      }
-
-      const { model, provider } = result;
-      const apiKey = getEffectiveKey(provider.id as ProviderId);
-
-      // Build conversation history (exclude current streaming placeholder)
-      const history = messages.map(m => ({
-        role: m.role as 'user' | 'assistant',
-        content: m.content,
-      }));
-      history.push({ role: 'user', content: finalText });
-
-      const systemPrompt = buildSystemPrompt(chatCtx, rules.text);
-
-      const tryStream = async (p: typeof provider, m: typeof model, key: string) => {
-        let accumulated = '';
-        const onToken = (token: string) => {
-          accumulated += token;
-          updateMessage(assistantId, { content: accumulated, isStreaming: true });
-        };
-
-        const messagesWithSystem = [
-          { role: 'system', content: systemPrompt },
-          ...history.slice(0, -1), // history without current user msg
-          { role: 'user', content: finalText },
-        ];
-
-        if (p.id === 'anthropic') {
-          await streamAnthropic(
-            messagesWithSystem.filter(msg => msg.role !== 'system'),
-            systemPrompt,
-            m.id,
-            key,
-            onToken,
-            controller.signal,
-            p.apiEndpoint,
-            p.directEndpoint
-          );
-        } else {
-          // Build OpenRouter-specific extras
-          const extraHeaders: Record<string, string> = {};
-          const fallbackModels: string[] = [];
-
-          if (p.id === 'openrouter') {
-            extraHeaders['HTTP-Referer'] = 'https://bugx.dev';
-            extraHeaders['X-Title'] = 'BugX';
-            // Use the next two models in the provider list as fallbacks
-            const orModels = p.models.map(mo => mo.id);
-            const primaryIdx = orModels.indexOf(m.id);
-            if (primaryIdx !== -1) {
-              const nextModels: string[] = [];
-              for (let i = 1; i < orModels.length && nextModels.length < 2; i++) {
-                const nextModel = orModels[(primaryIdx + i) % orModels.length];
-                if (nextModel !== m.id && !nextModels.includes(nextModel)) {
-                  nextModels.push(nextModel);
-                }
-              }
-              fallbackModels.push(...nextModels);
-            }
-          }
-
-          await streamOpenAICompat(
-            p.apiEndpoint,
-            messagesWithSystem,
-            m.id,
-            key,
-            onToken,
-            controller.signal,
-            extraHeaders,
-            fallbackModels,
-            p.directEndpoint
-          );
-        }
-
-        updateMessage(assistantId, { content: accumulated, isStreaming: false, modelId: m.id });
-      };
-
-      try {
-        const isPlatformFreeModel = model.isPlatformFree;
-        if (!apiKey && !isPlatformFreeModel) {
-          throw new Error(`No API key available for ${provider.name}. Add your key in X Settings.`);
-        }
-        await tryStream(provider, model, apiKey || '');
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-          updateMessage(assistantId, { isStreaming: false });
-          return;
-        }
-
-        const primarySummary = summarizeError(err);
-        const groqProvider = PROVIDERS.find(p => p.id === 'groq')!;
-        const fallbackModel = groqProvider.models[0];
-        const groqKey = getEffectiveKey('groq');
-
-        if (groqKey && selectedModelId !== fallbackModel.id) {
-          const fallbackNotice = `> ⚡ *${provider.name} (${primarySummary}). Switched to ${fallbackModel.displayName}...*\n\n`;
-          updateMessage(assistantId, {
-            content: fallbackNotice,
-            isStreaming: true,
-          });
-          try {
-            let acc2 = fallbackNotice;
-            const messagesWithSystem = [
-              { role: 'system', content: systemPrompt },
-              ...history.slice(0, -1),
-              { role: 'user', content: finalText },
-            ];
-            await streamOpenAICompat(
-              groqProvider.apiEndpoint,
-              messagesWithSystem,
-              fallbackModel.id,
-              groqKey,
-              (token) => {
-                acc2 += token;
-                updateMessage(assistantId, { content: acc2, isStreaming: true });
-              },
-              controller.signal,
-              undefined,
-              undefined,
-              groqProvider.directEndpoint
-            );
-            updateMessage(assistantId, { content: acc2, isStreaming: false, modelId: fallbackModel.id });
-          } catch (fallbackErr) {
-            const fallbackSummary = summarizeError(fallbackErr);
-            updateMessage(assistantId, {
-              content: '',
-              isStreaming: false,
-              error: `${provider.name}: ${primarySummary} · ${fallbackModel.displayName}: ${fallbackSummary}`,
-            });
-          }
-        } else {
-          updateMessage(assistantId, {
-            content: '',
-            isStreaming: false,
-            error: `${provider.name}: ${primarySummary}`,
-          });
-        }
-      } finally {
-        setIsStreaming(false);
-        abortControllerRef.current = null;
-      }
+      await runChatTurn(assistantId, history, chatCtx);
     },
-    [
-      messages,
-      addMessage,
-      updateMessage,
-      selectedModelId,
-      isStreaming,
-      setIsStreaming,
-      abortControllerRef,
-      getEffectiveKey,
-      rules,
-      resolveCommand,
-    ]
+    [messages, addMessage, selectedModelId, isStreaming, resolveSlashPrompt, runChatTurn]
   );
 
   const resubmitActiveChat = useCallback(
@@ -601,20 +219,14 @@ export function useXChat() {
       const userText = newContent !== undefined ? newContent : targetUserMsg.content;
       truncateMessages(targetUserMsg.id, userText);
 
-      let finalText = userText;
-      const commandMatch = userText.match(/^(\/\w+)/);
-      if (commandMatch) {
-        const cmd = resolveCommand(commandMatch[1]);
-        if (cmd) {
-          finalText = expandCommandTemplate(cmd.prompt, chatCtx);
-        }
-      }
-
-      const history = messages.slice(0, targetIdx).map(m => ({
-        role: m.role as 'user' | 'assistant',
-        content: m.content,
-      }));
-      history.push({ role: 'user', content: finalText });
+      const finalText = resolveSlashPrompt(userText, chatCtx);
+      const history = [
+        ...messages.slice(0, targetIdx).map(m => ({
+          role: m.role as 'user' | 'assistant',
+          content: m.content,
+        })),
+        { role: 'user' as const, content: finalText },
+      ];
 
       const assistantId = addMessage({
         role: 'assistant',
@@ -623,159 +235,9 @@ export function useXChat() {
         isStreaming: true,
       });
 
-      setIsStreaming(true);
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-
-      const result = getModelById(selectedModelId);
-      if (!result) {
-        updateMessage(assistantId, {
-          content: 'Model not found. Please select a different model.',
-          isStreaming: false,
-          error: 'Model not found',
-        });
-        setIsStreaming(false);
-        return;
-      }
-
-      const { model, provider } = result;
-      const apiKey = getEffectiveKey(provider.id as ProviderId);
-      const systemPrompt = buildSystemPrompt(chatCtx, rules.text);
-
-      const tryStream = async (p: typeof provider, m: typeof model, key: string) => {
-        let accumulated = '';
-        const onToken = (token: string) => {
-          accumulated += token;
-          updateMessage(assistantId, { content: accumulated, isStreaming: true });
-        };
-
-        if (p.id === 'anthropic') {
-          await streamAnthropic(
-            history,
-            systemPrompt,
-            m.id,
-            key,
-            onToken,
-            controller.signal,
-            p.apiEndpoint,
-            p.directEndpoint
-          );
-        } else {
-          const extraHeaders: Record<string, string> = {};
-          const fallbackModels: string[] = [];
-
-          if (p.id === 'openrouter') {
-            extraHeaders['HTTP-Referer'] = 'https://bugx.dev';
-            extraHeaders['X-Title'] = 'BugX';
-            const orModels = p.models.map(mo => mo.id);
-            const primaryIdx = orModels.indexOf(m.id);
-            if (primaryIdx !== -1) {
-              const nextModels: string[] = [];
-              for (let i = 1; i < orModels.length && nextModels.length < 2; i++) {
-                const nextModel = orModels[(primaryIdx + i) % orModels.length];
-                if (nextModel !== m.id && !nextModels.includes(nextModel)) {
-                  nextModels.push(nextModel);
-                }
-              }
-              fallbackModels.push(...nextModels);
-            }
-          }
-
-          await streamOpenAICompat(
-            p.apiEndpoint,
-            [
-              { role: 'system', content: systemPrompt },
-              ...history,
-            ],
-            m.id,
-            key,
-            onToken,
-            controller.signal,
-            extraHeaders,
-            fallbackModels,
-            p.directEndpoint
-          );
-        }
-
-        updateMessage(assistantId, { content: accumulated, isStreaming: false, modelId: m.id });
-      };
-
-      try {
-        if (!apiKey) {
-          throw new Error(`No API key available for ${provider.name}. Add your key in X Settings.`);
-        }
-        await tryStream(provider, model, apiKey);
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-          updateMessage(assistantId, { isStreaming: false });
-          return;
-        }
-
-        const primarySummary = summarizeError(err);
-        const groqProvider = PROVIDERS.find(p => p.id === 'groq')!;
-        const fallbackModel = groqProvider.models[0];
-        const groqKey = getEffectiveKey('groq');
-
-        if (groqKey && selectedModelId !== fallbackModel.id) {
-          const fallbackNotice = `> ⚡ *${provider.name} (${primarySummary}). Switched to ${fallbackModel.displayName}...*\n\n`;
-          updateMessage(assistantId, {
-            content: fallbackNotice,
-            isStreaming: true,
-          });
-          try {
-            let acc2 = fallbackNotice;
-            const messagesWithSystem = [
-              { role: 'system', content: systemPrompt },
-              ...history,
-            ];
-            await streamOpenAICompat(
-              groqProvider.apiEndpoint,
-              messagesWithSystem,
-              fallbackModel.id,
-              groqKey,
-              (token) => {
-                acc2 += token;
-                updateMessage(assistantId, { content: acc2, isStreaming: true });
-              },
-              controller.signal,
-              undefined,
-              undefined,
-              groqProvider.directEndpoint
-            );
-            updateMessage(assistantId, { content: acc2, isStreaming: false, modelId: fallbackModel.id });
-          } catch (fallbackErr) {
-            const fallbackSummary = summarizeError(fallbackErr);
-            updateMessage(assistantId, {
-              content: '',
-              isStreaming: false,
-              error: `${provider.name}: ${primarySummary} · ${fallbackModel.displayName}: ${fallbackSummary}`,
-            });
-          }
-        } else {
-          updateMessage(assistantId, {
-            content: '',
-            isStreaming: false,
-            error: `${provider.name}: ${primarySummary}`,
-          });
-        }
-      } finally {
-        setIsStreaming(false);
-        abortControllerRef.current = null;
-      }
+      await runChatTurn(assistantId, history, chatCtx);
     },
-    [
-      messages,
-      addMessage,
-      updateMessage,
-      truncateMessages,
-      selectedModelId,
-      isStreaming,
-      setIsStreaming,
-      abortControllerRef,
-      getEffectiveKey,
-      rules,
-      resolveCommand,
-    ]
+    [messages, addMessage, truncateMessages, selectedModelId, isStreaming, resolveSlashPrompt, runChatTurn]
   );
 
   const stopStreaming = useCallback(() => {

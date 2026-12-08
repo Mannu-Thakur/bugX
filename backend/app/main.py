@@ -35,17 +35,20 @@ def create_app() -> FastAPI:
 
         # Auto-create tables and auto-seed the database if empty on startup
         try:
-            from app.core.database import AsyncSessionLocal, engine
-            from app.services.seeder_service import seed_problems
+            from app.core.database import AsyncSessionLocal, Base, USING_SQLITE_FALLBACK, engine
+            from app.services.seeder_service import seed_admin_user, seed_problems
 
             async with engine.begin() as conn:
+                if USING_SQLITE_FALLBACK:
+                    await conn.run_sync(Base.metadata.create_all)
                 await _ensure_user_profile_columns(conn)
                 await _ensure_battle_columns(conn)
                 await _ensure_problem_columns(conn)
 
-            # Seed base problems
+            # Seed base problems and default admin (if configured)
             async with AsyncSessionLocal() as session:
                 await seed_problems(session)
+                await seed_admin_user(session, settings)
                 await session.commit()
         except Exception as e:
             logger.exception("Startup database initialization error: %s", e)

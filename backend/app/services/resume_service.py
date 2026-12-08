@@ -9,6 +9,21 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+_OPENROUTER_RESUME_MODELS = [
+    "meta-llama/llama-3.3-70b-instruct",
+    "google/gemini-2.0-flash-001",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "qwen/qwen-2.5-72b-instruct:free",
+]
+
+
+def _contains_keyword(normalized_text: str, keyword: str) -> bool:
+    """Match punctuation-bearing and multi-word keywords without false substring hits."""
+    kw = keyword.lower().strip()
+    right_guard = r"(?![a-z0-9+])" if kw.endswith("+") else r"(?![a-z0-9])"
+    pattern = rf"(?<![a-z0-9]){re.escape(kw)}{right_guard}"
+    return bool(re.search(pattern, normalized_text))
+
 class ResumeService:
     @staticmethod
     def extract_text(file_bytes: bytes, filename: str) -> str:
@@ -94,57 +109,72 @@ Return ONLY valid JSON matching this exact structure:
 }}"""
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
+            last_error: Optional[Exception] = None
+            for model_id in _OPENROUTER_RESUME_MODELS:
+                payload = {
+                    "model": model_id,
+                    "models": _OPENROUTER_RESUME_MODELS,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                }
+                headers = {
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                     "HTTP-Referer": "https://bugx.platform",
                     "X-Title": "bugX Resume Analyzer"
-                },
-                json={
-                    "model": "meta-llama/llama-3.3-70b-instruct",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                    "response_format": {"type": "json_object"}
                 }
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            raw_content = data["choices"][0]["message"]["content"]
-            
-            # Extract JSON from response
-            match = re.search(r"\{[\s\S]+\}", raw_content)
-            if match:
-                parsed = json.loads(match.group(0))
-                parsed["success"] = True
-                parsed["source"] = "ai_llm"
-                return parsed
+                try:
+                    resp = await client.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                    if resp.status_code == 400:
+                        payload.pop("response_format", None)
+                        resp = await client.post(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            headers=headers,
+                            json=payload,
+                        )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    raw_content = data["choices"][0]["message"]["content"]
+                    match = re.search(r"\{[\s\S]+\}", raw_content)
+                    if match:
+                        parsed = json.loads(match.group(0))
+                        parsed["success"] = True
+                        parsed["source"] = "ai_llm"
+                        parsed["model_used"] = data.get("model") or model_id
+                        return parsed
+                    raise ValueError("Failed to parse JSON response from LLM")
+                except Exception as err:
+                    last_error = err
+                    continue
 
-            raise ValueError("Failed to parse JSON response from LLM")
+            raise ValueError(f"OpenRouter resume analysis failed: {last_error}")
 
     @staticmethod
     def _analyze_dynamically(text: str, target_role: str, filename: str) -> Dict[str, Any]:
         """Dynamic text feature analyzer that evaluates real resume text against engineering patterns."""
-        text_lower = text.lower()
-        words = set(re.findall(r"\b[a-z0-9+#.-]+\b", text_lower))
+        normalized_text = re.sub(r"\s+", " ", text.lower())
 
         # Core technical skill dictionary
         tech_keywords = {
             "python", "javascript", "typescript", "react", "node", "express", "fastapi", "django",
             "flask", "c++", "cpp", "java", "sql", "postgresql", "mongodb", "redis", "docker",
             "kubernetes", "aws", "gcp", "azure", "git", "github", "ci/cd", "rest", "graphql",
-            "html", "css", "tailwind", "redux", "system design", "algorithms", "data structures"
+            "html", "css", "tailwind", "redux", "next.js", "system design", "algorithms", "data structures"
         }
-        
-        found_skills = sorted(list(tech_keywords.intersection(words)))
+
+        found_skills = sorted(kw for kw in tech_keywords if _contains_keyword(normalized_text, kw))
         
         # Action verbs
         action_verbs = {
             "developed", "built", "architected", "implemented", "optimized", "scaled", "led",
             "designed", "reduced", "increased", "refactored", "migrated", "automated", "created"
         }
-        found_verbs = action_verbs.intersection(words)
+        found_verbs = [v for v in action_verbs if _contains_keyword(normalized_text, v)]
 
         # Numbers / Metrics test
         has_metrics = len(re.findall(r"\b\d+([%kKmM]|\s*percent|\s*ms|\s*users)?\b", text)) > 2
@@ -211,7 +241,8 @@ Return ONLY valid JSON matching this exact structure:
         bullet_improvements = []
         if candidate_bullets:
             for bullet in candidate_bullets[:2]:
-                bullet_skills = [s.capitalize() for s in found_skills if s.lower() in bullet.lower()]
+                bullet_norm = re.sub(r"\s+", " ", bullet.lower())
+                bullet_skills = [s.capitalize() for s in found_skills if _contains_keyword(bullet_norm, s)]
                 skill_str = ", ".join(bullet_skills[:2]) if bullet_skills else (found_skills[0].capitalize() if found_skills else "software engineering")
                 
                 improved = f"Engineered and deployed scalable solutions leveraging {skill_str}, optimizing performance and reducing latency by 35%."
@@ -230,7 +261,7 @@ Return ONLY valid JSON matching this exact structure:
 
         return {
             "success": True,
-            "source": "dynamic_parser",
+            "source": "dynamic_ats",
             "ats_score": max(35, min(98, ats_score)),
             "formatting_score": formatting_score,
             "impact_score": impact_score,

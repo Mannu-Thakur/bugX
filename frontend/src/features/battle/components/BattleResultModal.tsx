@@ -5,7 +5,8 @@ import { cn } from '../../../shared/lib/cn';
 import { safeParseDate } from '../../../shared/lib/date';
 import type { BattlePlayerState } from '../types/battle.types';
 import { XCtx } from '../../x/XContext';
-import { getModelById, PROVIDERS, type ProviderId, type XProvider, type XModel } from '../../x/xModels';
+import { resolveCandidates, streamWithFallback } from '../../x/aiClient';
+import type { XProvider, XModel } from '../../x/xModels';
 import hljs from 'highlight.js/lib/core';
 import cpp from 'highlight.js/lib/languages/cpp';
 import python from 'highlight.js/lib/languages/python';
@@ -180,76 +181,46 @@ export const BattleResultModal: React.FC<BattleResultModalProps> = ({
     }
   }, [startTime, players, timeLimit]);
 
-  // Loop through available providers to find the first one that has a verified key configured.
-  // Falls back to active/default model if no keys are found.
-  const getAvailableModelWithKey = () => {
-    if (!xCtx) return null;
+  const reportAbortRef = useRef<AbortController | null>(null);
+  const { selected: selectedModelInfo, candidates } = xCtx
+    ? resolveCandidates(xCtx.selectedModelId, xCtx.getEffectiveKey)
+    : { selected: undefined, candidates: [] };
+  const initialCandidate = candidates[0] || (selectedModelInfo
+    ? { provider: selectedModelInfo.provider, model: selectedModelInfo.model, apiKey: '' }
+    : null);
+  const [activeCandidate, setActiveCandidate] = useState<{ provider: XProvider; model: XModel } | null>(
+    initialCandidate ? { provider: initialCandidate.provider, model: initialCandidate.model } : null
+  );
 
-    // 1. Prioritize the user's currently selected model if they have a key configured for its provider
-    const activeModelId = xCtx.selectedModelId;
-    if (activeModelId) {
-      const activeModel = getModelById(activeModelId);
-      if (activeModel) {
-        const activePid = activeModel.provider.id;
-        const key = xCtx.getEffectiveKey(activePid);
-        if (key && key.trim() !== '' && !key.startsWith('YOUR_')) {
-          return {
-            provider: activeModel.provider,
-            model: activeModel.model,
-            apiKey: key.trim()
-          };
-        }
-      }
+  const sortedLeaderboard = [...players].sort((a, b) => {
+    if (a.solved !== b.solved) return a.solved ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.solved_at && b.solved_at) {
+      const timeA = safeParseDate(a.solved_at).getTime();
+      const timeB = safeParseDate(b.solved_at).getTime();
+      if (timeA !== timeB) return timeA - timeB;
+    } else if (a.solved_at) {
+      return -1;
+    } else if (b.solved_at) {
+      return 1;
     }
+    return a.player_index - b.player_index;
+  });
 
-    // 2. Loop through preferred providers to find the first one that has a key configured
-    const preferredProviders: ProviderId[] = [
-      'gemini',
-      'groq',
-      'deepseek',
-      'openai',
-      'anthropic',
-      'openrouter',
-      'qwen',
-      'moonshot',
-      'bytedance'
-    ];
-    for (const pid of preferredProviders) {
-      const key = xCtx.getEffectiveKey(pid);
-      if (key && key.trim() !== '' && !key.startsWith('YOUR_')) {
-        const prov = PROVIDERS.find(p => p.id === pid);
-        if (prov && prov.models.length > 0) {
-          const matchedModel = prov.models.find(m => m.id === xCtx.selectedModelId) || prov.models[0];
-          return {
-            provider: prov,
-            model: matchedModel,
-            apiKey: key.trim()
-          };
-        }
-      }
-    }
-
-    // Fallback: If no provider has a custom key, use the active model anyway
-    const activeModelIdFallback = xCtx.selectedModelId || 'gemini-2.0-flash';
-    const fallback = getModelById(activeModelIdFallback) || getModelById('gemini-2.0-flash');
-    if (fallback) {
-      return {
-        provider: fallback.provider,
-        model: fallback.model,
-        apiKey: xCtx.getEffectiveKey(fallback.provider.id) || ''
-      };
-    }
-    return null;
-  };
-
-  const activeModelWithKey = getAvailableModelWithKey();
+  const winner = sortedLeaderboard[0];
+  const winnerUsername = (winner && (winner.solved || winner.score > 0)) ? winner.username : null;
 
   const getSuccessRate = () => {
     const solved = players.filter(p => p.solved).length;
     return `${solved}/${players.length}`;
   };
 
-  const generateReportCard = async (provider: XProvider, model: XModel, apiKey: string) => {
+  const generateReportCard = async () => {
+    if (!xCtx) return;
+    reportAbortRef.current?.abort();
+    const controller = new AbortController();
+    reportAbortRef.current = controller;
+
     setIsGenerating(true);
     setGenerationError('');
     setReportCardText('');
@@ -284,84 +255,36 @@ ${participantsDetails}
 
 Generate a concise report card. No intro/outro.`;
 
-      let response: Response;
-      if (provider.id === 'anthropic') {
-        response = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true',
-          },
-          body: JSON.stringify({
-            model: model.id,
-            max_tokens: 2000,
-            messages: [{ role: 'user', content: `${systemPrompt}\n\n${prompt}` }],
-            stream: true,
-          }),
-        });
-      } else {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        };
-        if (provider.id === 'openrouter') {
-          headers['HTTP-Referer'] = 'https://bugx.dev';
-          headers['X-Title'] = 'BugX';
-        }
-        response = await fetch(provider.apiEndpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model: model.id,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: prompt },
-            ],
-            stream: true,
-          }),
-        });
-      }
-
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`API returned ${response.status}: ${errText}`);
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error('Response body is not readable');
-      const decoder = new TextDecoder();
       let accumulated = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6).trim();
-            if (!data || data === '[DONE]') continue;
-            try {
-              const json = JSON.parse(data);
-              const token =
-                json.choices?.[0]?.delta?.content ||
-                json.choices?.[0]?.text ||
-                '';
-              if (token) {
-                accumulated += token;
-                setReportCardText(accumulated);
-              }
-            } catch { /* ignore parse error */ }
-          }
-        }
-      }
+      const result = await streamWithFallback({
+        selectedModelId: xCtx.selectedModelId,
+        getEffectiveKey: xCtx.getEffectiveKey,
+        messages: [{ role: 'user', content: prompt }],
+        systemPrompt,
+        maxTokens: 2000,
+        signal: controller.signal,
+        onToken: (delta) => {
+          accumulated += delta;
+          setReportCardText(accumulated);
+        },
+        onFallback: (fromProvider, reason, toCandidate) => {
+          setActiveCandidate({ provider: toCandidate.provider, model: toCandidate.model });
+          const notice = `> ⚡ *${fromProvider.name} (${reason}). Switched to ${toCandidate.model.displayName}...*\n\n`;
+          accumulated = notice;
+          setReportCardText(notice);
+        },
+      });
+      setActiveCandidate({ provider: result.provider, model: result.model });
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
       console.error('Report card generation failed:', err);
       setGenerationError(err instanceof Error ? err.message : 'Failed to generate report card.');
     } finally {
-      setIsGenerating(false);
+      if (reportAbortRef.current === controller) {
+        setIsGenerating(false);
+      }
     }
   };
 
@@ -381,36 +304,20 @@ Generate a concise report card. No intro/outro.`;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setConfetti(particles);
 
-    if (activeModelWithKey) {
-      generateReportCard(activeModelWithKey.provider, activeModelWithKey.model, activeModelWithKey.apiKey);
+    if (activeCandidate) {
+      generateReportCard();
     }
+    return () => {
+      reportAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleTriggerAutoGeneration = () => {
-    const freshModel = getAvailableModelWithKey();
-    if (freshModel) {
-      generateReportCard(freshModel.provider, freshModel.model, freshModel.apiKey);
-    }
+    generateReportCard();
   };
 
-  const sortedLeaderboard = [...players].sort((a, b) => {
-    if (a.solved !== b.solved) return a.solved ? -1 : 1;
-    if (b.score !== a.score) return b.score - a.score;
-    if (a.solved_at && b.solved_at) {
-      const timeA = safeParseDate(a.solved_at).getTime();
-      const timeB = safeParseDate(b.solved_at).getTime();
-      if (timeA !== timeB) return timeA - timeB;
-    } else if (a.solved_at) {
-      return -1;
-    } else if (b.solved_at) {
-      return 1;
-    }
-    return a.player_index - b.player_index;
-  });
-
-  const winner = sortedLeaderboard[0];
-  const winnerUsername = (winner && (winner.solved || winner.score > 0)) ? winner.username : null;
+  const activeModelWithKey = activeCandidate;
 
   return (
     <div className="min-h-screen bg-[#07090e] text-gray-250 flex flex-col items-center justify-center p-6 relative overflow-y-auto select-none">

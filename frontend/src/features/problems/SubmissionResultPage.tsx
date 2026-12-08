@@ -24,7 +24,8 @@ import { Button } from '../../shared/ui/button/Button';
 import { useAuth } from '../auth/useAuth';
 import { useToast } from '../../shared/ui/toast/ToastProvider';
 import { useX } from '../x/XContext';
-import { getModelById, type ProviderId } from '../x/xModels';
+import { getModelById } from '../x/xModels';
+import { completeWithFallback, parseJsonFromAI } from '../x/aiClient';
 import { cn } from '../../shared/lib/cn';
 import { InterviewModal } from '../interview/InterviewModal';
 import hljs from 'highlight.js/lib/core';
@@ -92,22 +93,6 @@ export const SubmissionResultPage: React.FC = () => {
     setAiLoading(true);
     setAiError(null);
 
-    const modelInfo = getModelById(selectedModelId);
-    if (!modelInfo) {
-      setAiError('Selected AI model is not configured.');
-      setAiLoading(false);
-      return;
-    }
-
-    const { model, provider } = modelInfo;
-    const apiKey = getEffectiveKey(provider.id as ProviderId);
-
-    if (!apiKey) {
-      setAiError(`No API key available for ${provider.name}. Please configure one in X Settings.`);
-      setAiLoading(false);
-      return;
-    }
-
     const systemPrompt = `You are an expert algorithm analyzer. Analyze the provided solution code and problem constraints.
 Return ONLY a JSON object (no markdown formatting, no other text, just raw JSON) matching this exact TypeScript schema:
 {
@@ -137,72 +122,39 @@ Error Message: ${submission.error_message || 'None'}
 `;
 
     try {
-      let resultText = '';
-      if (provider.id === 'anthropic') {
-        const response = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true',
-          },
-          body: JSON.stringify({
-            model: model.id,
-            max_tokens: 1000,
-            messages: [
-              { role: 'user', content: `${systemPrompt}\n\nInput context to analyze:\n${promptText}` }
-            ],
-          }),
-        });
+      const { text } = await completeWithFallback({
+        selectedModelId,
+        getEffectiveKey,
+        messages: [{ role: 'user', content: promptText }],
+        systemPrompt,
+        maxTokens: 1000,
+        temperature: 0.2,
+      });
 
-        if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(`Anthropic error: ${response.status} - ${errText}`);
-        }
-        const data = await response.json();
-        resultText = data.content?.[0]?.text || '';
-      } else {
-        const response = await fetch(provider.apiEndpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model: model.id,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: promptText }
-            ],
-            max_tokens: 1000,
-            temperature: 0.2,
-          }),
-        });
+      const parsed = parseJsonFromAI<{
+        timeComplexity?: string;
+        timeComplexityExplanation?: string;
+        spaceComplexity?: string;
+        spaceComplexityExplanation?: string;
+        summary?: string;
+        tleOptimizer?: string;
+      }>(text);
 
-        if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(`API error: ${response.status} - ${errText}`);
-        }
-        const data = await response.json();
-        resultText = data.choices?.[0]?.message?.content || '';
-      }
-
-      // Parse JSON (strip codeblock format if the model returns it anyway)
-      let cleaned = resultText.trim();
-      const codeBlockMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-      if (codeBlockMatch) {
-        cleaned = codeBlockMatch[1];
-      }
-
-      const parsed = JSON.parse(cleaned);
       if (
         parsed.timeComplexity &&
         parsed.spaceComplexity &&
         parsed.summary
       ) {
-        setAiInsights(parsed);
-        localStorage.setItem(`ai_insight_${id}`, JSON.stringify(parsed));
+        const insights = {
+          timeComplexity: parsed.timeComplexity,
+          timeComplexityExplanation: parsed.timeComplexityExplanation || '',
+          spaceComplexity: parsed.spaceComplexity,
+          spaceComplexityExplanation: parsed.spaceComplexityExplanation || '',
+          summary: parsed.summary,
+          tleOptimizer: parsed.tleOptimizer || '',
+        };
+        setAiInsights(insights);
+        localStorage.setItem(`ai_insight_${id}`, JSON.stringify(insights));
       } else {
         throw new Error('AI response did not match the expected schema.');
       }

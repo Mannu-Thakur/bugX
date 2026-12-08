@@ -13,6 +13,41 @@ from typing import Dict, Any, Optional
 _SANDBOX_BASE = Path(__file__).resolve().parents[2] / ".sandbox"
 _SANDBOX_BASE.mkdir(exist_ok=True)
 
+
+def _resolve_java_tool(tool_name: str) -> str:
+    """Resolve javac/java executable, bypassing Windows Oracle javapath shims that hang."""
+    exe_name = f"{tool_name}.exe" if os.name == "nt" else tool_name
+
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidate = Path(java_home) / "bin" / exe_name
+        if candidate.is_file():
+            return str(candidate)
+
+    which_path = shutil.which(tool_name)
+    if which_path and "javapath" not in which_path.lower():
+        return which_path
+
+    if os.name == "nt":
+        roots = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Eclipse Adoptium",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Java",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "AdoptOpenJDK",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Zulu",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "BellSoft",
+        ]
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for jdk_dir in sorted(root.iterdir(), reverse=True):
+                candidate = jdk_dir / "bin" / exe_name
+                if candidate.is_file():
+                    return str(candidate)
+
+    return which_path or tool_name
+
+
 class LocalExecutor:
     @staticmethod
     async def execute(
@@ -110,7 +145,8 @@ class LocalExecutor:
                     f.write(source_code)
 
                 # Compile step using relative paths
-                compile_cmd = ["javac", "-J-Xmx128m", "Main.java"]
+                javac_bin = _resolve_java_tool("javac")
+                compile_cmd = [javac_bin, "-J-Xmx128m", "Main.java"]
                 try:
                     compile_proc = subprocess.run(
                         compile_cmd,
@@ -149,7 +185,8 @@ class LocalExecutor:
                     }
 
                 # Run step using relative paths
-                cmd = ["java", "-Xmx128m", "Main"]
+                java_bin = _resolve_java_tool("java")
+                cmd = [java_bin, "-Xmx128m", "Main"]
                 return LocalExecutor._run_process(cmd, stdin, timeout_sec, cwd=temp_dir, language="java")
 
             else:

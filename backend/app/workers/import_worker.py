@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import signal
+import time
 import uuid
 from sqlalchemy import select, insert
 
@@ -23,9 +24,12 @@ class ImportWorker:
         logger.info("Import worker started, waiting for jobs...")
         while self.running:
             try:
-                # Retrieve next job from queue
+                # Retrieve next job from queue without busy-looping during local/error fallback
+                started = time.monotonic()
                 job = await ImportJobManager.dequeue_import(timeout=5)
                 if not job:
+                    if time.monotonic() - started < 0.5:
+                        await asyncio.sleep(1.0)
                     continue
                 
                 job_id = job["job_id"]

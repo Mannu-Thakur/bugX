@@ -14,35 +14,23 @@ from app.models.problem_template import ProblemTemplate
 
 
 class ProblemRepo:
-    # ── List / detail queries ─────────────────────────────────────────────────
+    # ── Filter builder ────────────────────────────────────────────────────────
 
     @staticmethod
-    async def list_problems(
-        session: AsyncSession,
+    def _apply_problem_filters(
+        base: Any,
         *,
-        page: int = 1,
-        limit: int = 20,
         difficulty: Optional[str] = None,
         tag: Optional[str] = None,
-        search: Optional[str] = None,
-        sort: str = "title",
-        current_user: Optional[Any] = None,
         company: Optional[str] = None,
         topic: Optional[str] = None,
         source: Optional[str] = None,
         solved: Optional[str] = None,
         bookmarked: Optional[str] = None,
-    ) -> tuple[List[Problem], int]:
-        base = (
-            select(Problem)
-            .where(Problem.is_published == True)  # noqa: E712
-            .options(
-                selectinload(Problem.tags),
-                selectinload(Problem.companies),
-                selectinload(Problem.topics)
-            )
-        )
-
+        search: Optional[str] = None,
+        current_user: Optional[Any] = None,
+    ) -> Any:
+        """Apply visibility and catalog filters consistently across list and random queries."""
         if current_user and current_user.role.value == "ADMIN":
             pass
         elif current_user:
@@ -107,6 +95,50 @@ class ProblemRepo:
                     Problem.slug.ilike(f"%{escaped_search}%", escape="\\"),
                 )
             )
+
+        return base
+
+    # ── List / detail queries ─────────────────────────────────────────────────
+
+    @staticmethod
+    async def list_problems(
+        session: AsyncSession,
+        *,
+        page: int = 1,
+        limit: int = 20,
+        difficulty: Optional[str] = None,
+        tag: Optional[str] = None,
+        search: Optional[str] = None,
+        sort: str = "title",
+        current_user: Optional[Any] = None,
+        company: Optional[str] = None,
+        topic: Optional[str] = None,
+        source: Optional[str] = None,
+        solved: Optional[str] = None,
+        bookmarked: Optional[str] = None,
+    ) -> tuple[List[Problem], int]:
+        base = (
+            select(Problem)
+            .where(Problem.is_published == True)  # noqa: E712
+            .options(
+                selectinload(Problem.tags),
+                selectinload(Problem.companies),
+                selectinload(Problem.topics)
+            )
+        )
+
+        base = ProblemRepo._apply_problem_filters(
+            base,
+            difficulty=difficulty,
+            tag=tag,
+            company=company,
+            topic=topic,
+            source=source,
+            solved=solved,
+            bookmarked=bookmarked,
+            search=search,
+            current_user=current_user,
+        )
 
         # Count total
         count_stmt = select(func.count()).select_from(base.subquery())
@@ -183,6 +215,8 @@ class ProblemRepo:
         *,
         difficulty: Optional[str] = None,
         tag: Optional[str] = None,
+        company: Optional[str] = None,
+        topic: Optional[str] = None,
         current_user: Optional[Any] = None,
     ) -> Optional[Problem]:
         base = (
@@ -195,23 +229,14 @@ class ProblemRepo:
             )
         )
 
-        if current_user and current_user.role.value == "ADMIN":
-            pass
-        elif current_user:
-            user_prob_subq = select(user_problems.c.problem_id).where(user_problems.c.user_id == current_user.id)
-            base = base.where(or_(Problem.is_public == True, Problem.id.in_(user_prob_subq)))  # noqa: E712
-        else:
-            base = base.where(Problem.is_public == True)  # noqa: E712
-
-        if difficulty:
-            base = base.where(Problem.difficulty == difficulty)
-
-        if tag:
-            # Exact case-sensitive tag name match per spec
-            tag_subq = select(problem_tags.c.problem_id).join(
-                Tag, Tag.id == problem_tags.c.tag_id
-            ).where(Tag.name == tag)
-            base = base.where(Problem.id.in_(tag_subq))
+        base = ProblemRepo._apply_problem_filters(
+            base,
+            difficulty=difficulty,
+            tag=tag,
+            company=company,
+            topic=topic,
+            current_user=current_user,
+        )
 
         stmt = base.order_by(func.random()).limit(1)
         result = await session.execute(stmt)

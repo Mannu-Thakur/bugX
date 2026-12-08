@@ -454,7 +454,12 @@ export async function normalizeError(response: Response): Promise<ApiError> {
       code = 'VALIDATION_ERROR';
     }
   } catch {
-    message = response.statusText || message;
+    if (status === 502 || status === 503 || status === 504) {
+      message = `Backend API server is unreachable (${status}). Ensure the backend service is running.`;
+      code = 'BAD_GATEWAY';
+    } else {
+      message = response.statusText || message;
+    }
   }
 
   return {
@@ -787,7 +792,7 @@ export const api = {
         method: 'GET',
       }),
 
-    random: (params?: { difficulty?: string; tag?: string }) =>
+    random: (params?: { difficulty?: string; tag?: string; company?: string; topic?: string }) =>
       request<ProblemDetail>('/problems/random', {
         method: 'GET',
         params: params as Record<string, string | number | boolean | undefined>,

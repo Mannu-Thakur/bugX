@@ -46,8 +46,8 @@ async def _check_redis(request: Request) -> str:
         return "error"
 
     try:
-        await asyncio.wait_for(rate_limiter.ping(), timeout=0.5)
-        return "ok"
+        ok = await asyncio.wait_for(rate_limiter.ping(), timeout=0.5)
+        return "ok" if ok else "error"
     except Exception:
         return "error"
 

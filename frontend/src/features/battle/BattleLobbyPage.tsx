@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Swords, Clock, Users, Code2, Zap, Trophy, ChevronRight, Plus, FileCode2, Copy } from 'lucide-react';
-import { MOCK_PROBLEMS } from '../../shared/lib/mockData';
 import { api } from '../../shared/lib/api';
 import { useAuth } from '../auth/useAuth';
+import { useToast } from '../../shared/ui/toast/ToastProvider';
 
 interface CustomProblem {
   title: string;
@@ -27,6 +27,7 @@ const TIME_OPTIONS = [
 export const BattleLobbyPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const toast = useToast();
 
   // Player Config
   const [player1Name, setPlayer1Name] = useState('');
@@ -42,25 +43,18 @@ export const BattleLobbyPage: React.FC = () => {
   const [problemSource, setProblemSource] = useState<'catalog' | 'custom'>('catalog');
   const [selectedSlugs, setSelectedSlugs] = useState<string[]>([]);
 
-  const { data: catalogData, isLoading: catalogLoading } = useQuery({
+  const {
+    data: catalogData,
+    isLoading: catalogLoading,
+    isError: catalogError,
+    refetch: refetchCatalog,
+  } = useQuery({
     queryKey: ['battle', 'catalog-problems'],
-    queryFn: async () => {
-      try {
-        return await api.problems.list({ page: 1, limit: 100, sort: 'newest' });
-      } catch {
-        return {
-          items: MOCK_PROBLEMS,
-          total: MOCK_PROBLEMS.length,
-          page: 1,
-          limit: 100,
-          pages: 1,
-        };
-      }
-    },
+    queryFn: () => api.problems.list({ page: 1, limit: 100, sort: 'newest' }),
     retry: 0,
   });
 
-  const catalogProblems = catalogData?.items || MOCK_PROBLEMS;
+  const catalogProblems = useMemo(() => catalogData?.items ?? [], [catalogData?.items]);
 
   useEffect(() => {
     if (!user || player1Name.trim()) return;
@@ -152,20 +146,20 @@ export const BattleLobbyPage: React.FC = () => {
     const normalizedTimeLimit = Math.max(1, Math.min(240, Number(timeLimit) || 15));
     if (normalizedTimeLimit !== timeLimit) setTimeLimit(normalizedTimeLimit);
 
-    if (!player1Name.trim()) { alert('Please enter your display name.'); return false; }
-    if (mode === 'local' && !player2Name.trim()) { alert('Please enter the opponent display name.'); return false; }
+    if (!player1Name.trim()) { toast.error('Please enter your display name.'); return false; }
+    if (mode === 'local' && !player2Name.trim()) { toast.error('Please enter the opponent display name.'); return false; }
 
     if (problemSource === 'custom') {
-      if (customProblems.length === 0) { alert('Please add at least one custom problem.'); return false; }
+      if (customProblems.length === 0) { toast.error('Please add at least one custom problem.'); return false; }
       for (let i = 0; i < customProblems.length; i++) {
         const cp = customProblems[i];
-        if (!cp.title.trim()) { alert(`Please enter a title for Problem ${i + 1}.`); return false; }
-        if (!cp.description.trim()) { alert(`Please enter a description for Problem ${i + 1}.`); return false; }
+        if (!cp.title.trim()) { toast.error(`Please enter a title for Problem ${i + 1}.`); return false; }
+        if (!cp.description.trim()) { toast.error(`Please enter a description for Problem ${i + 1}.`); return false; }
         if (cp.testCases.some(tc => !tc.input.trim() || !tc.expectedOutput.trim())) {
-          alert(`Please fill all test case inputs and expected outputs for Problem ${i + 1}.`); return false;
+          toast.error(`Please fill all test case inputs and expected outputs for Problem ${i + 1}.`); return false;
         }
       }
-    } else if (selectedSlugs.length === 0) { alert('Please choose at least one catalog problem.'); return false; }
+    } else if (selectedSlugs.length === 0) { toast.error('Please choose at least one catalog problem.'); return false; }
 
     return true;
   };
@@ -184,9 +178,42 @@ export const BattleLobbyPage: React.FC = () => {
     customProblems: problemSource === 'custom' ? customProblems : null,
   });
 
-  const handleStartBattle = () => {
+  const handleStartBattle = async () => {
     if (!validateBattleSetup('local')) return;
     const battleConfig = createBattleConfig('local');
+
+    if (problemSource === 'custom') {
+      if (!user) {
+        toast.error('Please sign in to start a local match with custom problems.');
+        return;
+      }
+      setIsCreatingInvite(true);
+      try {
+        const res = await api.battle.create({
+          host_username: player1Name.trim(),
+          max_players: 2,
+          player_usernames: [player1Name.trim(), player2Name.trim()],
+          time_limit: battleConfig.timeLimit,
+          problem_source: 'custom',
+          custom_problem: customProblems[0],
+          custom_problems: customProblems,
+        });
+        const room = await api.battle.get(res.id, 0);
+        sessionStorage.setItem('battleConfig', JSON.stringify({
+          ...battleConfig,
+          resolvedProblem: room.problem,
+          playerNames: [player1Name.trim(), player2Name.trim()],
+        }));
+        navigate('/battle/arena');
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        toast.error(`Failed to initialize custom problem on server: ${errorMsg}`);
+      } finally {
+        setIsCreatingInvite(false);
+      }
+      return;
+    }
+
     sessionStorage.setItem('battleConfig', JSON.stringify({
       ...battleConfig,
       playerNames: [player1Name.trim(), player2Name.trim()]
@@ -240,7 +267,7 @@ export const BattleLobbyPage: React.FC = () => {
       }
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
-      alert(`Failed to generate invite. Error: ${errorMsg}`);
+      toast.error(`Failed to generate invite. Error: ${errorMsg}`);
     } finally {
       setIsCreatingInvite(false);
     }
@@ -403,7 +430,7 @@ export const BattleLobbyPage: React.FC = () => {
                         await navigator.clipboard.writeText(inviteUrl);
                         setInviteCopied(true);
                       } catch {
-                        alert('Please copy manually.');
+                        toast.info('Please copy manually.');
                       }
                     }}
                     className="px-3 py-2 bg-dark-bg border border-white/5 hover:border-[#4F7DFF]/40 rounded-xl text-[11px] font-semibold transition-all text-gray-400 hover:text-gray-200"
@@ -547,13 +574,26 @@ export const BattleLobbyPage: React.FC = () => {
                 </div>
               )}
 
-              {!catalogLoading && catalogProblems.length === 0 && (
+              {!catalogLoading && catalogError && (
+                <div className="text-xs text-rose-400 py-10 text-center select-none bg-rose-500/5 rounded-xl border border-rose-500/20 space-y-2">
+                  <p>Failed to load problem catalog from server.</p>
+                  <button
+                    type="button"
+                    onClick={() => void refetchCatalog()}
+                    className="px-3 py-1.5 rounded-lg bg-[#4F7DFF] hover:bg-[#6B8FFF] text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {!catalogLoading && !catalogError && catalogProblems.length === 0 && (
                 <div className="text-xs text-gray-500 py-12 text-center select-none bg-[#0b0e14]/20 rounded-xl border border-white/5">
                   No challenges available in the catalog.
                 </div>
               )}
 
-              {!catalogLoading && catalogProblems.length > 0 && (
+              {!catalogLoading && !catalogError && catalogProblems.length > 0 && (
                 <div className="space-y-1">
                   {catalogProblems.map(p => {
                     const slugIdx = selectedSlugs.indexOf(p.slug);
@@ -566,7 +606,7 @@ export const BattleLobbyPage: React.FC = () => {
                             setSelectedSlugs(prev => prev.filter(s => s !== p.slug));
                           } else {
                             if (selectedSlugs.length >= 3) {
-                              alert("You can select at most 3 problems.");
+                              toast.info('You can select at most 3 problems.');
                               return;
                             }
                             setSelectedSlugs(prev => [...prev, p.slug]);

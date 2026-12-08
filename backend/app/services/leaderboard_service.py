@@ -28,7 +28,7 @@ class LeaderboardService:
 
         query = text("""
             SELECT u.username, s.total_score, s.total_solved,
-                   RANK() OVER (ORDER BY s.total_score DESC, s.total_solved DESC) AS rank
+                   RANK() OVER (ORDER BY s.total_score DESC, s.total_solved DESC, u.username ASC) AS rank
             FROM user_stats s
             JOIN users u ON u.id = s.user_id
             WHERE u.is_active = true
@@ -73,7 +73,7 @@ class LeaderboardService:
             )
             SELECT u.username, SUM(b.best_score) AS weekly_score,
                    COUNT(*) AS weekly_solved,
-                   RANK() OVER (ORDER BY SUM(b.best_score) DESC) AS rank
+                   RANK() OVER (ORDER BY SUM(b.best_score) DESC, COUNT(*) DESC, u.username ASC) AS rank
             FROM bests b
             JOIN users u ON u.id = b.user_id
             WHERE u.is_active = true

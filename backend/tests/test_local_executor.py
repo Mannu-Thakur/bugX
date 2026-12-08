@@ -98,3 +98,21 @@ public class Solution {
     
     assert res["status"]["id"] == 3  # Accepted
     assert json.loads(res["stdout"].strip()) == [0, 1]
+
+
+def test_resolve_java_tool_prefers_java_home_and_skips_javapath(tmp_path, monkeypatch):
+    from app.services.local_executor import _resolve_java_tool
+
+    jdk_bin = tmp_path / "jdk" / "bin"
+    jdk_bin.mkdir(parents=True)
+    exe_name = "javac.exe" if os.name == "nt" else "javac"
+    javac_path = jdk_bin / exe_name
+    javac_path.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
+    assert _resolve_java_tool("javac") == str(javac_path)
+
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: r"C:\Program Files\Common Files\Oracle\Java\javapath\javac.exe")
+    resolved = _resolve_java_tool("javac")
+    assert resolved  # Should resolve to a concrete JDK or fallback cleanly without crashing

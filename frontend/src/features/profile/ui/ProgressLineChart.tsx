@@ -14,17 +14,13 @@ interface Point {
   value: number;
 }
 
-const buildPoints = (submissions: SubmissionSummary[], stats: UserStats | null | undefined): Point[] => {
+const buildPoints = (submissions: SubmissionSummary[]): Point[] => {
   const chronological = [...submissions].sort(
     (a, b) => safeParseDate(a.created_at).getTime() - safeParseDate(b.created_at).getTime(),
   );
 
   if (chronological.length === 0) {
-    const fallbackValue = stats?.total_score || stats?.total_solved || 0;
-    return [
-      { label: 'Start', value: 0 },
-      { label: 'Now', value: fallbackValue },
-    ];
+    return [];
   }
 
   let cumulativeScore = 0;
@@ -57,13 +53,13 @@ export const ProgressLineChart: React.FC<ProgressLineChartProps> = ({ submission
   const width = 640;
   const height = 220;
   const padding = 28;
-  const points = buildPoints(submissions, stats);
-  const maxValue = Math.max(...points.map((point) => point.value), 1);
+  const points = buildPoints(submissions);
+  const maxValue = points.length > 0 ? Math.max(...points.map((point) => point.value), 1) : 1;
   const innerWidth = width - padding * 2;
   const innerHeight = height - padding * 2;
 
   const plotted = points.map((point, index) => {
-    const x = padding + (points.length === 1 ? innerWidth : (index / (points.length - 1)) * innerWidth);
+    const x = padding + (points.length === 1 ? innerWidth / 2 : (index / (points.length - 1)) * innerWidth);
     const y = padding + innerHeight - (point.value / maxValue) * innerHeight;
     return { ...point, x, y };
   });
@@ -87,6 +83,12 @@ export const ProgressLineChart: React.FC<ProgressLineChartProps> = ({ submission
 
       {isLoading ? (
         <div className="h-[220px] rounded-lg bg-dark-hover animate-pulse" />
+      ) : points.length === 0 ? (
+        <div className="h-[220px] rounded-lg border border-dark-border/60 bg-dark-bg/50 flex flex-col items-center justify-center text-center px-4">
+          <Activity className="w-5 h-5 text-gray-600 mb-2" />
+          <p className="text-xs font-medium text-gray-400">No submission history yet</p>
+          <p className="text-[11px] text-gray-600 mt-0.5">Submit solutions to chart your real-time progress.</p>
+        </div>
       ) : (
         <div className="overflow-hidden rounded-lg border border-dark-border/60 bg-dark-bg/50">
           <svg viewBox={`0 0 ${width} ${height}`} className="h-[220px] w-full" role="img" aria-label="Recent progress line graph">

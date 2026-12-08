@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   Search,
   RotateCcw,
-  WifiOff,
   Check,
   Shuffle,
   AlertTriangle,
@@ -14,7 +13,6 @@ import {
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../shared/lib/api';
-import { MOCK_PROBLEMS, MOCK_TAGS } from '../../shared/lib/mockData';
 import { useDebounce } from '../../shared/hooks/useDebounce';
 import { Input } from '../../shared/ui/input/Input';
 import { Select } from '../../shared/ui/select/Select';
@@ -290,20 +288,11 @@ export const ProblemListPage: React.FC = () => {
       const problem = await api.problems.random(filters);
       toast.success(`Fetched random problem: ${problem.title}`);
       navigate(`/problems/${problem.slug}`);
-    } catch {
-      const filteredMocks = MOCK_PROBLEMS.filter(p => {
-        if (difficulty !== 'ALL' && p.difficulty !== difficulty) return false;
-        if (tag !== 'ALL' && !p.tags.some(t => t.name === tag)) return false;
-        return true;
-      });
-
-      if (filteredMocks.length > 0) {
-        const randomMock = filteredMocks[Math.floor(Math.random() * filteredMocks.length)];
-        toast.info(`Picked random problem: ${randomMock.title} (offline mode)`);
-        navigate(`/problems/${randomMock.slug}`);
-      } else {
-        toast.error("No problems found matching active filters.");
-      }
+    } catch (err: unknown) {
+      const msg = err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: string }).message)
+        : 'No problems found matching active filters.';
+      toast.error(msg || 'No problems found matching active filters.');
     } finally {
       setShuffling(false);
     }
@@ -323,39 +312,21 @@ export const ProblemListPage: React.FC = () => {
     });
   };
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['problems', 'list', { page, limit, difficulty, tag, company, topic, search: searchParam, sort }],
     queryFn: async () => {
-      try {
-        const result = await api.problems.list({
-          page,
-          limit,
-          difficulty: difficulty === 'ALL' ? undefined : difficulty,
-          tag: tag === 'ALL' ? undefined : tag,
-          company: company === 'ALL' ? undefined : company,
-          topic: topic === 'ALL' ? undefined : topic,
-          search: searchParam || undefined,
-          sort: sort || undefined,
-        });
-        // Deduplicate in case the API returns the same problem more than once
-        return { ...result, items: deduplicateByTitle(result.items) };
-      } catch {
-        let filtered = [...MOCK_PROBLEMS];
-        if (difficulty !== 'ALL') filtered = filtered.filter(p => p.difficulty === difficulty);
-        if (tag !== 'ALL') filtered = filtered.filter(p => p.tags.some(t => t.name === tag));
-        if (searchParam) {
-          const q = searchParam.toLowerCase();
-          filtered = filtered.filter(p => p.title.toLowerCase().includes(q) || p.slug.toLowerCase().includes(q));
-        }
-        const unique = deduplicateByTitle(filtered);
-        return {
-          items: unique,
-          total: unique.length,
-          page: 1,
-          limit: 20,
-          pages: Math.max(1, Math.ceil(unique.length / 20))
-        };
-      }
+      const result = await api.problems.list({
+        page,
+        limit,
+        difficulty: difficulty === 'ALL' ? undefined : difficulty,
+        tag: tag === 'ALL' ? undefined : tag,
+        company: company === 'ALL' ? undefined : company,
+        topic: topic === 'ALL' ? undefined : topic,
+        search: searchParam || undefined,
+        sort: sort || undefined,
+      });
+      // Deduplicate in case the API returns the same problem more than once
+      return { ...result, items: deduplicateByTitle(result.items) };
     },
     retry: 0,
   });
@@ -410,7 +381,7 @@ export const ProblemListPage: React.FC = () => {
       try {
         return await api.tags.list();
       } catch {
-        return MOCK_TAGS;
+        return [];
       }
     },
     retry: 0,
@@ -419,19 +390,12 @@ export const ProblemListPage: React.FC = () => {
   // Query for total problem count (without active filters)
   const { data: totalProblemsData } = useQuery({
     queryKey: ['problems', 'total-count'],
-    queryFn: async () => {
-      try {
-        return await api.problems.list({ page: 1, limit: 1 });
-      } catch {
-        return { total: MOCK_PROBLEMS.length };
-      }
-    },
+    queryFn: () => api.problems.list({ page: 1, limit: 1 }),
     staleTime: 60_000,
+    retry: 0,
   });
 
   const { data: stats } = useUserStats();
-
-  const usingMockData = data ? data.items.some(p => p.id.startsWith('prob-')) : false;
 
   const tagOptions = [
     { value: 'ALL', label: 'All Tags' },
@@ -835,16 +799,6 @@ export const ProblemListPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Offline Banner */}
-      {usingMockData && (
-        <div className="bg-amber-950/15 border border-amber-500/20 text-amber-200 p-3.5 rounded-2xl flex items-center gap-3 text-xs shrink-0 select-none">
-          <WifiOff className="w-4.5 h-4.5 text-amber-400 shrink-0" />
-          <div>
-            <span className="font-bold">Offline Mode</span> - Local sandbox is active. Showing demo statistics catalog.
-          </div>
-        </div>
-      )}
-
       {/* ════════════════════════ PROBLEM CATALOG ════════════════════════ */}
       <section className="space-y-3">
         {isLoading ? (
@@ -864,6 +818,23 @@ export const ProblemListPage: React.FC = () => {
                 <div className="h-3 bg-white/[0.02] rounded w-1/4" />
               </div>
             ))}
+          </div>
+        ) : isError ? (
+          // Error State
+          <div className="text-center py-16 bg-[#0A0D14] rounded-2xl border border-rose-500/20 select-none space-y-3">
+            <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" />
+            <h3 className="text-sm font-bold text-gray-200">Failed to load problems</h3>
+            <p className="text-xs text-gray-500 max-w-xs mx-auto">
+              Could not reach the backend problem catalog. Please try again.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetch()}
+              className="mt-2 cursor-pointer"
+            >
+              Retry
+            </Button>
           </div>
         ) : (data?.items || []).length === 0 ? (
           // Empty State

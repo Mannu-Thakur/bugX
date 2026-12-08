@@ -39,7 +39,7 @@ class StatsConnectionManager:
         total_sessions = http_sessions.union(ws_sessions)
         count = len(total_sessions)
         
-        message = {"online_users": max(1, count)}
+        message = {"online_users": count}
         for connection in list(self.active_connections.values()):
             try:
                 await connection.send_json(message)
@@ -64,7 +64,7 @@ async def get_online_users(request: Request):
     http_sessions = {sid for sid, t in active_users.items() if now - t <= 30}
     ws_sessions = set(stats_manager.active_connections.keys())
     total_sessions = http_sessions.union(ws_sessions)
-    return {"online_users": max(1, len(total_sessions))}
+    return {"online_users": len(total_sessions)}
 
 @router.post("/online-users/disconnect")
 async def disconnect_online_user(request: Request):

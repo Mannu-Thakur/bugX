@@ -1,7 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createBrowserRouter } from 'react-router-dom';
 import { PageShell } from '../shared/ui/layout/PageShell';
-import { XProvider } from '../features/x/XContext';
 import { AnonymousRoute, ProtectedRoute, AdminRoute } from '../features/auth/ProtectedRoute';
 import { lazy, Suspense, type ReactNode } from 'react';
 
@@ -69,9 +68,7 @@ export const router = createBrowserRouter([
     path: '/problems/:slug/submissions/:id',
     element: (
       <PageShell>
-        <XProvider>
-          {routeContent(<SubmissionResultPage />)}
-        </XProvider>
+        {routeContent(<SubmissionResultPage />)}
       </PageShell>
     ),
   },
@@ -208,15 +205,13 @@ export const router = createBrowserRouter([
     path: '/battle/arena',
     element: (
       <ProtectedRoute>
-        <XProvider>
-          <Suspense fallback={
-            <div className="min-h-screen bg-[#07090e] flex items-center justify-center text-xs font-bold text-gray-500">
-              Loading Battle Arena...
-            </div>
-          }>
-            <BattleArenaPage />
-          </Suspense>
-        </XProvider>
+        <Suspense fallback={
+          <div className="min-h-screen bg-[#07090e] flex items-center justify-center text-xs font-bold text-gray-500">
+            Loading Battle Arena...
+          </div>
+        }>
+          <BattleArenaPage />
+        </Suspense>
       </ProtectedRoute>
     ),
   },
@@ -224,15 +219,13 @@ export const router = createBrowserRouter([
     path: '/battle/:battleId',
     element: (
       <ProtectedRoute>
-        <XProvider>
-          <Suspense fallback={
-            <div className="min-h-screen bg-[#07090e] flex items-center justify-center text-xs font-bold text-gray-500">
-              Loading Arena Match...
-            </div>
-          }>
-            <BattleRoomPage />
-          </Suspense>
-        </XProvider>
+        <Suspense fallback={
+          <div className="min-h-screen bg-[#07090e] flex items-center justify-center text-xs font-bold text-gray-500">
+            Loading Arena Match...
+          </div>
+        }>
+          <BattleRoomPage />
+        </Suspense>
       </ProtectedRoute>
     ),
   },

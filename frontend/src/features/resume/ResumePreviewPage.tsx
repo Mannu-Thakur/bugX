@@ -8,6 +8,8 @@ import { DifficultyBar } from './components/DifficultyBar';
 import { LanguageDonut, getLanguageColor } from './components/LanguageDonut';
 import { request } from '../../shared/lib/api';
 import { Upload, Sparkles, FileText, CheckCircle2, AlertTriangle, RefreshCw } from 'lucide-react';
+import { useX } from '../x/XContext';
+import { isValidApiKey } from '../x/xModels';
 
 /* ─── Icons (inline SVG) ────────────────────────────────── */
 
@@ -43,6 +45,8 @@ const IconStar = () => (
 );
 
 interface AnalysisResult {
+  source?: string;
+  model_used?: string;
   ats_score: number;
   formatting_score: number;
   impact_score: number;
@@ -84,6 +88,7 @@ function LoadingShimmer() {
 
 export function ResumePreviewPage() {
   const { user } = useAuth();
+  const { getEffectiveKey } = useX();
   const { stats, submissions, isLoading, isError } = useResumeData();
   const resumeRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -137,6 +142,10 @@ export function ResumePreviewPage() {
       const formData = new FormData();
       formData.append('file', selectedFile);
       formData.append('target_role', targetRole);
+      const userOrKey = getEffectiveKey('openrouter');
+      if (isValidApiKey(userOrKey)) {
+        formData.append('user_api_key', userOrKey!.trim());
+      }
 
       const data = await request<AnalysisResult>('/resume/analyze', {
         method: 'POST',
@@ -208,7 +217,11 @@ export function ResumePreviewPage() {
             <h2 className="text-lg font-bold text-gray-100">Upload Resume for AI ATS Analysis</h2>
           </div>
           <span className="text-xs px-2.5 py-1 rounded-full bg-[#4F7DFF]/10 text-[#4F7DFF] font-semibold border border-[#4F7DFF]/20">
-            Powered by bugX AI Engine
+            {analysisResult?.source === 'ai_llm'
+              ? `Powered by AI LLM${analysisResult.model_used ? ` (${analysisResult.model_used.split('/').pop()})` : ''}`
+              : analysisResult
+              ? 'Powered by Dynamic ATS Engine'
+              : 'Powered by bugX AI & ATS Engine'}
           </span>
         </div>
 

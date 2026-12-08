@@ -130,7 +130,7 @@ An interactive visualizer for understanding data structures and algorithms throu
 ---
 
 ### 🎨 Appearance & Settings
-- Theme customization: Dark, Cyberpunk, Midnight, Slate themes.
+- Theme customization: Dark and Light workspace themes.
 - Monaco editor themes, font scaling, and persistent local preferences.
 
 ---

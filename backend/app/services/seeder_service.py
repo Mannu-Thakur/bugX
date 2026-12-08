@@ -844,3 +844,35 @@ async def seed_problems(session: AsyncSession) -> None:
         
     await session.flush()
     print("Database seeding completed successfully.")
+
+
+async def seed_admin_user(session: AsyncSession, settings) -> None:
+    """Create the configured seed admin account if none with its email or username exists."""
+    email = (getattr(settings, "SEED_ADMIN_EMAIL", "") or "").strip()
+    username = (getattr(settings, "SEED_ADMIN_USERNAME", "") or "").strip()
+    password = getattr(settings, "SEED_ADMIN_PASSWORD", "") or ""
+    if not (email and username and password):
+        return
+
+    from sqlalchemy import or_
+    from app.core.security import hash_password
+    from app.models.user import User, RoleEnum
+    from app.models.user_stats import UserStats
+
+    existing_stmt = select(User).where(or_(User.email == email, User.username == username))
+    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+    if existing:
+        return
+
+    admin = User(
+        email=email,
+        username=username,
+        password_hash=hash_password(password),
+        role=RoleEnum.ADMIN,
+        is_active=True,
+        full_name="Platform Admin",
+    )
+    session.add(admin)
+    await session.flush()
+    session.add(UserStats(user_id=admin.id))
+    await session.flush()

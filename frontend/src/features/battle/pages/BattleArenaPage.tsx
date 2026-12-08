@@ -8,7 +8,6 @@ import { BattleHeader } from '../components/BattleHeader';
 import { BattleProblemPanel } from '../components/BattleProblemPanel';
 import { BattleSplitView } from '../components/BattleSplitView';
 import { BattleResultModal } from '../components/BattleResultModal';
-import { MOCK_PROBLEM_DETAILS } from '../../../shared/lib/mockData';
 import { api } from '../../../shared/lib/api';
 import type { BattleProblem, BattlePlayerState, BattleStatus } from '../types/battle.types';
 
@@ -21,6 +20,7 @@ export const BattleArenaPage: React.FC = () => {
   const [players, setPlayers] = useState<BattlePlayerState[]>([]);
   const [status, setStatus] = useState<BattleStatus>('active');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [showProblem, setShowProblem] = useState(true);
   const [problemWidth, setProblemWidth] = useState(380);
@@ -92,84 +92,39 @@ export const BattleArenaPage: React.FC = () => {
 
     const loadProblemData = async () => {
       try {
-        if (config.problemSource === 'custom' && config.customProblem) {
-          const custom = config.customProblem;
+        setLoadError(null);
+        if (config.problemSource === 'custom' && config.resolvedProblem) {
+          setProblem(config.resolvedProblem);
+        } else if (config.selectedSlug) {
+          const p = await api.problems.get(config.selectedSlug);
           setProblem({
-            id: 'custom',
-            slug: 'custom-problem',
-            title: custom.title,
-            description: custom.description,
-            difficulty: 'Medium',
-            time_limit_ms: 2000,
-            memory_limit_kb: 262144,
-            score_base: 300,
-            templates: [
-              { language: 'javascript', template_code: custom.jsTemplate },
-              { language: 'python', template_code: custom.pythonTemplate },
-              { language: 'cpp', template_code: custom.cppTemplate },
-              { language: 'java', template_code: custom.javaTemplate },
-            ],
-            sample_test_cases: custom.testCases.map((tc: { input: string; expectedOutput: string }, index: number) => ({
-              id: String(index),
-              input: tc.input,
-              expected_output: tc.expectedOutput,
+            id: p.id,
+            slug: p.slug,
+            title: p.title,
+            description: p.description || 'No description.',
+            difficulty: p.difficulty || 'Easy',
+            time_limit_ms: p.time_limit_ms || 2000,
+            memory_limit_kb: p.memory_limit_kb || 262144,
+            score_base: p.score_base || 100,
+            templates: p.templates.map((t: { language: string; template_code?: string; source_code?: string; function_name?: string }) => ({
+              language: t.language === 'js' ? 'javascript' : t.language,
+              template_code: t.template_code || t.source_code || '',
+              function_name: t.function_name,
+            })),
+            sample_test_cases: (p.sample_test_cases || []).map((tc: { id?: string; input?: string | null; expected_output?: string | null }, index: number) => ({
+              id: tc.id || String(index),
+              input: tc.input || '',
+              expected_output: tc.expected_output || '',
               is_sample: true,
             })),
-            tags: [{ id: '1', name: 'Custom' }],
+            tags: p.tags || [],
           });
-        } else if (config.selectedSlug) {
-          try {
-            const p = await api.problems.get(config.selectedSlug);
-            setProblem({
-              id: p.id,
-              slug: p.slug,
-              title: p.title,
-              description: p.description || 'No description.',
-              difficulty: p.difficulty || 'Easy',
-              time_limit_ms: p.time_limit_ms || 2000,
-              memory_limit_kb: p.memory_limit_kb || 262144,
-              score_base: p.score_base || 100,
-              templates: p.templates.map((t: { language: string; template_code?: string; source_code?: string; function_name?: string }) => ({
-                language: t.language === 'js' ? 'javascript' : t.language,
-                template_code: t.template_code || t.source_code || '',
-                function_name: t.function_name,
-              })),
-              sample_test_cases: (p.sample_test_cases || []).map((tc: { id?: string; input?: string | null; expected_output?: string | null }, index: number) => ({
-                id: tc.id || String(index),
-                input: tc.input || '',
-                expected_output: tc.expected_output || '',
-                is_sample: true,
-              })),
-              tags: p.tags || [],
-            });
-          } catch {
-            const mock = MOCK_PROBLEM_DETAILS[config.selectedSlug] || Object.values(MOCK_PROBLEM_DETAILS)[0];
-            setProblem({
-              id: mock.id || 'mock',
-              slug: mock.slug,
-              title: mock.title,
-              description: mock.description || 'Mock description.',
-              difficulty: mock.difficulty || 'Easy',
-              time_limit_ms: mock.time_limit_ms || 2000,
-              memory_limit_kb: mock.memory_limit_kb || 262144,
-              score_base: mock.score_base || 100,
-              templates: mock.templates.map((t: { language: string; template_code?: string; source_code?: string; function_name?: string }) => ({
-                language: t.language === 'js' ? 'javascript' : t.language,
-                template_code: t.template_code || t.source_code || '',
-                function_name: t.function_name,
-              })),
-              sample_test_cases: (mock.sample_test_cases || []).map((tc: { id?: string; input?: string | null; expected_output?: string | null }, index: number) => ({
-                id: tc.id || String(index),
-                input: tc.input || '',
-                expected_output: tc.expected_output || '',
-                is_sample: true,
-              })),
-              tags: mock.tags || [],
-            });
-          }
+        } else {
+          setLoadError('Battle problem configuration is incomplete.');
         }
       } catch (err) {
         console.error('Failed to load problem:', err);
+        setLoadError(err instanceof Error ? err.message : 'Failed to load battle problem from server.');
       } finally {
         setLoading(false);
       }
@@ -241,6 +196,23 @@ export const BattleArenaPage: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#07090e] flex items-center justify-center">
         <RefreshCw className="w-8 h-8 text-[#4F7DFF] animate-spin" />
+      </div>
+    );
+  }
+
+  if (loadError || !problem) {
+    return (
+      <div className="min-h-screen bg-[#07090e] flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <p className="text-sm font-semibold text-rose-400">
+          {loadError || 'Unable to load battle problem.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/battle')}
+          className="px-4 py-2 rounded-lg bg-[#4F7DFF] hover:bg-[#6B8FFF] text-white text-xs font-semibold cursor-pointer"
+        >
+          Return to Arena Lobby
+        </button>
       </div>
     );
   }

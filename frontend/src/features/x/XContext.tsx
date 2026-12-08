@@ -7,7 +7,7 @@ import React, {
   useCallback,
   useRef,
 } from 'react';
-import { DEFAULT_MODEL_ID, type ProviderId, PROVIDERS } from './xModels';
+import { DEFAULT_MODEL_ID, isValidApiKey, type ProviderId, PROVIDERS } from './xModels';
 
 export interface XMessage {
   id: string;
@@ -206,7 +206,7 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
   const isProviderVerified = useCallback((provider: ProviderId): boolean => {
     const p = PROVIDERS.find(pr => pr.id === provider);
     if (!p) return false;
-    if (p.platformApiKey && !p.platformApiKey.startsWith('YOUR_')) return true;
+    if (isValidApiKey(p.platformApiKey)) return true;
     return verifiedProviders.has(provider);
   }, [verifiedProviders]);
 
@@ -444,17 +444,14 @@ export const XProvider: React.FC<{ children: React.ReactNode }> = ({ children })
     });
   }, []);
 
-  // Returns the effective key to use: user-provided key takes priority over platform key.
-  // For platform-free providers, the backend proxy injects the real key — we return a
-  // sentinel so the frontend doesn't block the request with a "no key" error.
+  // Returns the effective key to use: user-provided key takes priority over a configured platform key.
+  // Returns null when neither is configured so callers can report missing keys or fall back cleanly.
   const getEffectiveKey = useCallback((provider: ProviderId): string | null => {
     const p = PROVIDERS.find(pr => pr.id === provider);
     if (!p) return null;
-    const userKey = apiKeys[provider];
-    if (userKey && userKey.length > 0) return userKey;
-    if (p.platformApiKey && !p.platformApiKey.startsWith('YOUR_')) return p.platformApiKey;
-    // Platform-free providers: the backend proxy has the key — return sentinel so call proceeds
-    if (p.models.some(m => m.isPlatformFree)) return 'platform';
+    const userKey = apiKeys[provider]?.trim();
+    if (isValidApiKey(userKey)) return userKey!;
+    if (isValidApiKey(p.platformApiKey)) return p.platformApiKey!.trim();
     return null;
   }, [apiKeys]);
 

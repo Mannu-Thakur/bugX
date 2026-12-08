@@ -139,3 +139,70 @@ async def test_target_queries_resolution(monkeypatch):
     # 8. "Maximum XOR Subarray" -> should resolve to "maximum-xor-subarray"
     p8 = await ImportOrchestrator.import_problem(mock_session, "Maximum XOR Subarray")
     assert p8.slug == "maximum-xor-subarray"
+
+
+@pytest.mark.asyncio
+async def test_import_orchestrator_short_circuits_existing_db_problem(monkeypatch):
+    import uuid
+    from app.models.problem import Problem, DifficultyEnum
+
+    existing_prob = Problem(
+        id=uuid.uuid4(),
+        slug="two-sum",
+        title="Two Sum",
+        description="Given an array of integers nums and an integer target...",
+        difficulty=DifficultyEnum.EASY,
+        source="leetcode",
+    )
+
+    mock_session = AsyncMock()
+    mock_res = MagicMock()
+    # First execute() is AliasDatabase.get (or early slug lookup): return existing on early Problem lookup
+    call_count = {"n": 0}
+
+    async def fake_execute(stmt):
+        call_count["n"] += 1
+        r = MagicMock()
+        # Return existing Problem when querying Problem.slug
+        if "problems" in str(stmt).lower():
+            r.scalar_one_or_none.return_value = existing_prob
+        else:
+            r.scalar_one_or_none.return_value = None
+        return r
+
+    mock_session.execute.side_effect = fake_execute
+
+    async def fail_search(*_args, **_kwargs):
+        raise AssertionError("External search must not be called when non-stale problem exists in DB")
+
+    monkeypatch.setattr(ImportOrchestrator, "_search_leetcode", fail_search)
+    monkeypatch.setattr(ImportOrchestrator, "_search_gfg", fail_search)
+
+    result = await ImportOrchestrator.import_problem(mock_session, "two-sum")
+    assert result.slug == "two-sum"
+
+
+@pytest.mark.asyncio
+async def test_import_worker_backs_off_when_fallback_empty(monkeypatch):
+    import asyncio
+    from app.workers.import_worker import ImportWorker
+    from app.services.import_job_manager import ImportJobManager
+
+    worker = ImportWorker()
+    calls = {"dequeue": 0, "sleep": []}
+
+    async def fake_dequeue(timeout=5):
+        calls["dequeue"] += 1
+        if calls["dequeue"] >= 2:
+            worker.stop()
+        return None
+
+    async def fake_sleep(delay):
+        calls["sleep"].append(delay)
+
+    monkeypatch.setattr(ImportJobManager, "dequeue_import", fake_dequeue)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    await worker.run()
+    assert calls["dequeue"] == 2
+    assert len(calls["sleep"]) >= 1 and calls["sleep"][0] == 1.0

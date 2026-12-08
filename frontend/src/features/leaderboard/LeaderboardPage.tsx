@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Trophy, Medal } from 'lucide-react';
+import { Trophy, Medal, AlertTriangle } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../shared/lib/api';
 import type { LeaderboardEntry } from '../../shared/lib/api';
@@ -17,15 +17,9 @@ export const LeaderboardPage: React.FC = () => {
     toast.info(`Switched view to ${mode === 'ALL' ? 'All-Time' : 'Weekly'} leaderboard.`);
   };
 
-  const { data: entries = [], isLoading } = useQuery<LeaderboardEntry[]>({
+  const { data: entries = [], isLoading, isError, refetch } = useQuery<LeaderboardEntry[]>({
     queryKey: ['leaderboard', period.toLowerCase()],
-    queryFn: async () => {
-      try {
-        return await api.leaderboard.get(period === 'WEEK' ? 'week' : 'all');
-      } catch {
-        return [];
-      }
-    },
+    queryFn: () => api.leaderboard.get(period === 'WEEK' ? 'week' : 'all'),
     staleTime: 30000,
     retry: 0,
   });
@@ -110,6 +104,7 @@ export const LeaderboardPage: React.FC = () => {
         </div>
 
         {/* ── TOP 3 PODIUM (VISUAL CENTERPIECE) ───────────── */}
+        {(isLoading || (!isError && entries.length > 0)) && (
         <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6">
         {isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 items-end pb-2 animate-pulse select-none">
@@ -197,9 +192,10 @@ export const LeaderboardPage: React.FC = () => {
           </div>
         ) : null}
         </section>
+        )}
 
         {/* ── PERSONAL POSITION DASHBOARD ────────────────── */}
-        {!isLoading && (
+        {!isLoading && !isError && (
           user ? (
             <div className="bg-[#0B0E14]/40 border border-white/[0.04] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5 select-none transition-all duration-300 hover:border-white/[0.06]">
               {/* Stats Columns */}
@@ -286,6 +282,26 @@ export const LeaderboardPage: React.FC = () => {
                 </div>
               ))}
             </div>
+          </div>
+        ) : isError ? (
+          /* Error State */
+          <div className="w-full border border-red-500/20 bg-red-500/[0.04] rounded-2xl p-12 text-center flex flex-col items-center justify-center gap-4">
+            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold text-white">Failed to load leaderboard</h3>
+              <p className="text-sm text-[#9CA3AF]/70 max-w-sm">
+                Could not reach the leaderboard service. Check your connection and try again.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-2 inline-flex items-center justify-center px-4 py-2 border border-white/10 bg-[#4F7DFF] hover:bg-[#6B8FFF] text-white rounded-md text-xs font-medium shadow-[0_4px_20px_rgba(79,125,255,0.25)] transition duration-300 cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         ) : entries.length === 0 ? (
           /* Empty State */

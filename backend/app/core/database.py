@@ -51,6 +51,7 @@ def wait_for_postgres(db_url: str, timeout: float = 15.0) -> bool:
 
 FALLBACK_DB_PATH = Path(__file__).resolve().parents[2] / "sqlite_fallback.db"
 FALLBACK_DB_URL = f"sqlite+aiosqlite:///{FALLBACK_DB_PATH.as_posix()}"
+USING_SQLITE_FALLBACK = False
 
 # Detect if we are running in unit tests (e.g. pytest)
 IS_TESTING = (
@@ -63,18 +64,29 @@ IS_ALEMBIC = "alembic" in " ".join(sys.argv).lower()
 if IS_TESTING or IS_ALEMBIC:
     db_url = settings.DATABASE_URL
     logger.info("[Database] Testing or migration environment detected; using configured database.")
+elif settings.DATABASE_URL.startswith("postgresql") and wait_for_postgres(
+    settings.DATABASE_URL,
+    timeout=2.0 if settings.is_development else 15.0,
+):
+    db_url = settings.DATABASE_URL
+    logger.info("[Database] PostgreSQL is reachable. Using PostgreSQL.")
+elif settings.is_development:
+    db_url = FALLBACK_DB_URL
+    USING_SQLITE_FALLBACK = True
+    logger.warning(
+        "[Database] PostgreSQL is unreachable in development mode; falling back to SQLite at %s.",
+        FALLBACK_DB_PATH,
+    )
 else:
     if not settings.DATABASE_URL.startswith("postgresql"):
         raise ValueError("Only PostgreSQL is allowed in production/development runtime.")
+    raise ConnectionError("PostgreSQL database is unreachable. Failing fast.")
 
-    logger.info("[Database] Waiting for PostgreSQL database to be reachable...")
-    if not wait_for_postgres(settings.DATABASE_URL, timeout=15.0):
-        raise ConnectionError("PostgreSQL database is unreachable. Failing fast.")
+engine_kwargs = {"pool_pre_ping": True}
+if "sqlite" in db_url:
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
 
-    db_url = settings.DATABASE_URL
-    logger.info("[Database] PostgreSQL is reachable. Using PostgreSQL.")
-
-engine = create_async_engine(db_url, pool_pre_ping=True)
+engine = create_async_engine(db_url, **engine_kwargs)
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     expire_on_commit=False,

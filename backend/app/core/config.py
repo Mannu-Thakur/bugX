@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     # ── AI / LLM ──────────────────────────────────────────────────────────────
     OPENROUTER_API_KEY: str = ""
 
+    # ── Seed Admin ────────────────────────────────────────────────────────────
+    SEED_ADMIN_EMAIL: str = ""
+    SEED_ADMIN_USERNAME: str = ""
+    SEED_ADMIN_PASSWORD: str = ""
+
     # ── Rate Limiting ─────────────────────────────────────────────────────────
     MAX_SUBMISSIONS_PER_MINUTE: int = 10
     MAX_REQUESTS_PER_MINUTE_IP: int = 100

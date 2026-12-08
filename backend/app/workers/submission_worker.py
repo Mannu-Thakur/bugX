@@ -18,6 +18,64 @@ from app.services.judge_service import JudgeService
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("submission_worker")
 
+async def execute_submission_job(
+    submission_id: uuid.UUID,
+    judge_service: JudgeService | None = None,
+    redis_client=None,
+) -> None:
+    """Claim a PENDING submission, run judging, and update scoring/leaderboard safely."""
+    if judge_service is None:
+        settings = get_settings()
+        judge_service = JudgeService(Judge0Client(settings.JUDGE0_URL))
+
+    logger.info(f"Processing submission {submission_id}")
+    async with AsyncSessionLocal() as session:
+        try:
+            sub = await SubmissionRepo.get_by_id(session, submission_id)
+            if not sub or sub.status.value != "PENDING":
+                logger.info(f"Submission {submission_id} not PENDING, skipping")
+                return
+
+            success = await SubmissionRepo.set_status(
+                session, submission_id, SubmissionStatus.PENDING, SubmissionStatus.RUNNING
+            )
+            await session.commit()
+
+            if not success:
+                logger.info(f"Failed to lock submission {submission_id}, skipping")
+                return
+
+            await judge_service.run(session, submission_id)
+            await session.commit()
+
+            sub = await SubmissionRepo.get_by_id(session, submission_id)
+            if sub and not sub.run_samples_only:
+                from app.services.scoring_service import ScoringService
+                scoring_service = ScoringService(redis_client)
+                try:
+                    await scoring_service.on_submission_complete(session, sub)
+                    await session.commit()
+                except Exception as scoring_err:
+                    logger.error(f"Scoring failed for submission {submission_id}: {scoring_err}")
+                    await session.rollback()
+
+            logger.info(f"Finished processing submission {submission_id}")
+
+        except Exception as e:
+            logger.error(f"Error processing submission {submission_id}: {e}")
+            try:
+                await session.rollback()
+                sub = await SubmissionRepo.get_by_id(session, submission_id)
+                if sub:
+                    sub.status = SubmissionStatus.RUNTIME_ERROR
+                    sub.error_message = f"Worker unhandled exception: {str(e)}"
+                    sub.updated_at = datetime.now(timezone.utc)
+                    await session.commit()
+            except Exception as inner_e:
+                logger.error(f"Failed to set RUNTIME_ERROR for {submission_id}: {inner_e}")
+                raise
+
+
 class SubmissionWorker:
     def __init__(self):
         self.settings = get_settings()
@@ -199,54 +257,11 @@ class SubmissionWorker:
                 await asyncio.sleep(1)
 
     async def process_submission(self, submission_id: uuid.UUID):
-        logger.info(f"Processing submission {submission_id}")
-        async with AsyncSessionLocal() as session:
-            try:
-                sub = await SubmissionRepo.get_by_id(session, submission_id)
-                if not sub or sub.status.value != "PENDING":
-                    logger.info(f"Submission {submission_id} not PENDING, skipping")
-                    return
-
-                # Atomically set to RUNNING
-                success = await SubmissionRepo.set_status(session, submission_id, SubmissionStatus.PENDING, SubmissionStatus.RUNNING)
-                await session.commit()
-
-                if not success:
-                    logger.info(f"Failed to lock submission {submission_id}, skipping")
-                    return
-
-                # We have the lock
-                await self.judge_service.run(session, submission_id)
-                await session.commit()
-
-                # Fetch fresh submission row for scoring
-                sub = await SubmissionRepo.get_by_id(session, submission_id)
-                if sub and not sub.run_samples_only:
-                    from app.services.scoring_service import ScoringService
-                    scoring_service = ScoringService(self.redis)
-                    try:
-                        await scoring_service.on_submission_complete(session, sub)
-                        await session.commit()
-                    except Exception as scoring_err:
-                        logger.error(f"Scoring failed for submission {submission_id}: {scoring_err}")
-                        await session.rollback()
-
-                logger.info(f"Finished processing submission {submission_id}")
-
-            except Exception as e:
-                logger.error(f"Error processing submission {submission_id}: {e}")
-                # Set to RUNTIME_ERROR
-                try:
-                    await session.rollback() # clear failed transaction
-                    sub = await SubmissionRepo.get_by_id(session, submission_id)
-                    if sub:
-                        sub.status = SubmissionStatus.RUNTIME_ERROR
-                        sub.error_message = f"Worker unhandled exception: {str(e)}"
-                        sub.updated_at = datetime.now(timezone.utc)
-                        await session.commit()
-                except Exception as inner_e:
-                    logger.error(f"Failed to set RUNTIME_ERROR for {submission_id}: {inner_e}")
-                    raise
+        await execute_submission_job(
+            submission_id,
+            judge_service=self.judge_service,
+            redis_client=self.redis,
+        )
 
 
 def main():

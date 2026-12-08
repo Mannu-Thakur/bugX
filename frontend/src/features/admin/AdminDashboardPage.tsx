@@ -32,14 +32,23 @@ export const AdminDashboardPage: React.FC = () => {
 
   // ── Queries ──
 
-  // Fetch ALL problems (admin sees drafts too). Use a large limit.
+  // Fetch ALL problems (admin sees drafts too) across max backend page size (100).
   const {
     data: problemsData,
     isLoading: problemsLoading,
     isError: problemsError,
   } = useQuery({
-    queryKey: ['problems', 'admin-list', { limit: 200 }],
-    queryFn: () => api.problems.list({ limit: 200 }),
+    queryKey: ['problems', 'admin-list'],
+    queryFn: async () => {
+      const firstPage = await api.problems.list({ page: 1, limit: 100 });
+      const items = [...firstPage.items];
+      const totalPages = Math.min(firstPage.pages || 1, 20);
+      for (let p = 2; p <= totalPages; p++) {
+        const next = await api.problems.list({ page: p, limit: 100 });
+        items.push(...next.items);
+      }
+      return { ...firstPage, items, limit: items.length };
+    },
   });
 
   const { data: tags = [], isLoading: tagsLoading } = useQuery<Tag[]>({

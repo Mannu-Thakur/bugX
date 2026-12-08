@@ -114,7 +114,7 @@ class ProblemController:
             "slug": problem.slug,
             "title": problem.title,
             "description": problem.description,
-            "difficulty": problem.difficulty.value,
+            "difficulty": problem.difficulty.value if hasattr(problem.difficulty, "value") else str(problem.difficulty),
             "time_limit_ms": problem.time_limit_ms,
             "memory_limit_kb": problem.memory_limit_kb,
             "score_base": problem.score_base,
@@ -135,11 +135,15 @@ class ProblemController:
         current_user: Optional[User],
         difficulty: Optional[str],
         tag: Optional[str],
+        company: Optional[str] = None,
+        topic: Optional[str] = None,
     ) -> dict:
         problem = await ProblemRepo.get_random_problem(
             self.db,
             difficulty=difficulty,
             tag=tag,
+            company=company,
+            topic=topic,
             current_user=current_user
         )
         if not problem:
@@ -170,7 +174,7 @@ class ProblemController:
             "slug": problem.slug,
             "title": problem.title,
             "description": problem.description,
-            "difficulty": problem.difficulty.value,
+            "difficulty": problem.difficulty.value if hasattr(problem.difficulty, "value") else str(problem.difficulty),
             "time_limit_ms": problem.time_limit_ms,
             "memory_limit_kb": problem.memory_limit_kb,
             "score_base": problem.score_base,
@@ -376,7 +380,7 @@ class ProblemController:
             "slug": problem.slug,
             "title": problem.title,
             "description": problem.description,
-            "difficulty": problem.difficulty.value,
+            "difficulty": problem.difficulty.value if hasattr(problem.difficulty, "value") else str(problem.difficulty),
             "time_limit_ms": problem.time_limit_ms,
             "memory_limit_kb": problem.memory_limit_kb,
             "score_base": problem.score_base,

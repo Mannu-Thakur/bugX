@@ -133,40 +133,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [queryClient, toast]);
 
   const login = async (body: Record<string, unknown>) => {
-    setLoading(true);
-    try {
-      const data = await api.auth.login(body);
-      const remember = body.remember === true;
-      setToken(data.access_token, remember);
-      setUser(data.user);
-      cacheUser(data.user);
-      queryClient.invalidateQueries({ queryKey: ['me'] });
-      toast.success(`Welcome back, ${data.user.username}!`);
-    } catch (err) {
-      const apiErr = err as ApiError;
-      toast.error(apiErr.message || 'Login failed.');
-      throw apiErr;
-    } finally {
-      setLoading(false);
-    }
+    const data = await api.auth.login(body);
+    const remember = body.remember === true;
+    setToken(data.access_token, remember);
+    setUser(data.user);
+    cacheUser(data.user);
+    queryClient.invalidateQueries({ queryKey: ['me'] });
+    toast.success(`Welcome back, ${data.user.username}!`);
   };
 
   const register = async (body: Record<string, unknown>) => {
-    setLoading(true);
-    try {
-      const data = await api.auth.register(body);
-      setToken(data.access_token, false); // Default to session-only/no remember-me
-      setUser(data.user);
-      cacheUser(data.user);
-      queryClient.invalidateQueries({ queryKey: ['me'] });
-      toast.success(`Account created! Welcome, ${data.user.username}.`);
-    } catch (err) {
-      const apiErr = err as ApiError;
-      toast.error(apiErr.message || 'Registration failed.');
-      throw apiErr;
-    } finally {
-      setLoading(false);
-    }
+    const data = await api.auth.register(body);
+    setToken(data.access_token, false); // Default to session-only/no remember-me
+    setUser(data.user);
+    cacheUser(data.user);
+    queryClient.invalidateQueries({ queryKey: ['me'] });
+    toast.success(`Account created! Welcome, ${data.user.username}.`);
   };
 
   const updateProfile = async (body: UserUpdatePayload) => {

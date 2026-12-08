@@ -56,17 +56,26 @@ export function useAnalyticsData() {
   const submissions = useQuery<{ items: SubmissionSummary[] }>({
     queryKey: ['analytics-submissions'],
     queryFn: async () => {
-      const data = await analyticsRequest<{ items: SubmissionSummary[] }>('/users/me/submissions?page=1&limit=200');
-      if (data && Array.isArray(data.items)) {
-        return {
-          ...data,
-          items: data.items.map((item) => ({
-            ...item,
-            status: (item.status || '').toLowerCase(),
-          })),
-        };
+      interface SubmissionsPage {
+        items?: SubmissionSummary[];
+        pages?: number;
       }
-      return data;
+      const firstPage = await analyticsRequest<SubmissionsPage>('/users/me/submissions?page=1&limit=100');
+      const allItems = [...(firstPage?.items ?? [])];
+      const totalPages = Math.min(firstPage?.pages ?? 1, 10);
+      for (let page = 2; page <= totalPages; page++) {
+        const nextPage = await analyticsRequest<SubmissionsPage>(`/users/me/submissions?page=${page}&limit=100`);
+        if (Array.isArray(nextPage?.items)) {
+          allItems.push(...nextPage.items);
+        }
+      }
+      return {
+        ...firstPage,
+        items: allItems.map((item) => ({
+          ...item,
+          status: (item.status || '').toLowerCase(),
+        })),
+      };
     },
     staleTime: 5_000,
     refetchOnWindowFocus: true,

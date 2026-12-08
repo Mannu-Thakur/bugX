@@ -178,3 +178,34 @@ async def test_get_my_stats_streak_stale(client: AsyncClient, db: AsyncSession):
     data_yesterday = resp_stats_yesterday.json()
     assert data_yesterday["current_streak"] == 5
 
+
+@pytest.mark.asyncio
+async def test_user_profile_serializes_local_admin_email(client: AsyncClient, db: AsyncSession):
+    import uuid
+    from app.models.user import User, RoleEnum
+    from app.core.security import hash_password
+
+    local_admin = User(
+        id=uuid.uuid4(),
+        email="admin@bugx.local",
+        username="localadmin",
+        password_hash=hash_password("Password123!"),
+        role=RoleEnum.ADMIN,
+        is_active=True,
+    )
+    db.add(local_admin)
+    await db.commit()
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@bugx.local", "password": "Password123!"},
+    )
+    assert login_resp.status_code == 200
+    body = login_resp.json()
+    assert body["user"]["email"] == "admin@bugx.local"
+    token = body["access_token"]
+
+    me_resp = await client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {token}"})
+    assert me_resp.status_code == 200
+    assert me_resp.json()["email"] == "admin@bugx.local"
+

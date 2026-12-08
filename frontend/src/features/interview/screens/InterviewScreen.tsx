@@ -30,9 +30,15 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
 
   const [activeTab, setActiveTab] = useState<'current' | 'history'>('current');
   const [currentAnswer, setCurrentAnswer] = useState<InterviewAnswer | null>(null);
+  const [pendingEvaluation, setPendingEvaluation] = useState<{
+    question: InterviewQuestion;
+    answer: InterviewAnswer;
+  } | null>(null);
+  const [evaluationError, setEvaluationError] = useState<string | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [evaluation, setEvaluation] = useState<AnswerEvaluation | null>(null);
   const [durationSec, setDurationSec] = useState(0);
-  const [confidence, setConfidence] = useState(70);
+  const [confidence, setConfidence] = useState<number | null>(null);
 
   // Keep a ref to always have the latest session — avoids stale closure
   // when handleNextQuestion fires after async evaluations update state.
@@ -49,9 +55,41 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
 
   const handleTick = (secs: number) => {
     setDurationSec(secs);
-    // Simulate minor confidence fluctuations based on speed/time
-    if (secs > 180) {
-      setConfidence(prev => Math.max(45, prev - 1));
+  };
+
+  const runAnswerEvaluation = async (
+    question: InterviewQuestion,
+    answer: InterviewAnswer
+  ) => {
+    setIsAiThinking(true);
+    setEvaluationError(null);
+    setPendingEvaluation({ question, answer });
+
+    try {
+      const liveSession = sessionRef.current ?? session;
+      const ev = await evaluateAnswer(question, answer, liveSession);
+      submitAnswer(answer);
+      setCurrentAnswer(answer);
+      setEvaluation(ev);
+      setConfidence(Math.round(ev.scores.confidence * 10));
+      addEvaluation(ev);
+      setPendingEvaluation(null);
+
+      if (
+        (liveSession.config.difficulty === 'hard' || liveSession.config.difficulty === 'expert') &&
+        ev.nextDifficulty !== 'same' &&
+        liveSession.questions.length < liveSession.config.questionCount + 2
+      ) {
+        const followUp = await generateFollowUp(question, ev, liveSession.submissionContext);
+        addFollowUpQuestion(followUp);
+      }
+    } catch (err: unknown) {
+      console.error(err);
+      const errMsg = err instanceof Error ? err.message : 'Failed to evaluate answer with AI.';
+      setEvaluationError(errMsg);
+      showToastError(errMsg);
+    } finally {
+      setIsAiThinking(false);
     }
   };
 
@@ -66,88 +104,37 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
       submittedAt: Date.now()
     };
 
-    submitAnswer(newAnswer);
-    setCurrentAnswer(newAnswer);
+    await runAnswerEvaluation(currentQuestion, newAnswer);
+  };
+
+  const requestFinalReport = async () => {
+    const liveSession = sessionRef.current ?? session;
     setIsAiThinking(true);
-
+    setReportError(null);
     try {
-      // 1. Evaluate answer
-      const ev = await evaluateAnswer(currentQuestion, newAnswer, session);
-      setEvaluation(ev);
-
-      // Adjust mock confidence bar based on AI feedback score
-      setConfidence(Math.round(ev.scores.confidence * 10));
-
-      // 2. Add evaluation to context
-      addEvaluation(ev);
-
-      // 3. Adaptive check: if it is expert mode or hard mode, and user did really well/poorly, let's insert a follow-up
-      if (
-        (session.config.difficulty === 'hard' || session.config.difficulty === 'expert') &&
-        ev.nextDifficulty !== 'same' &&
-        session.questions.length < session.config.questionCount + 2 // cap extra questions
-      ) {
-        // Generate follow up question in the background
-        const followUp = await generateFollowUp(currentQuestion, ev, session.submissionContext);
-        addFollowUpQuestion(followUp);
-      }
+      const report = await generateReport(liveSession);
+      completeInterview(report);
+      onComplete(report);
     } catch (err: unknown) {
       console.error(err);
-      const errMsg = err instanceof Error ? err.message : 'Failed to evaluate answer. Proceeding to next question.';
+      const errMsg = err instanceof Error ? err.message : 'Failed to generate final AI interview report.';
+      setReportError(errMsg);
       showToastError(errMsg);
-      // Fake evaluation to allow continuation
-      const fakeEv: AnswerEvaluation = {
-        questionId: currentQuestion.id,
-        scores: { technicalAccuracy: 5, communication: 5, confidence: 5, problemSolving: 5, optimizationKnowledge: 5, complexityUnderstanding: 5 },
-        feedback: 'Evaluation error occurred.',
-        expectedDiscussion: 'No feedback generated.',
-        score: 5,
-        nextDifficulty: 'same'
-      };
-      setEvaluation(fakeEv);
-      addEvaluation(fakeEv);
     } finally {
       setIsAiThinking(false);
     }
   };
 
   const handleNextQuestion = async () => {
-    // Clear temporary step states
     setEvaluation(null);
     setCurrentAnswer(null);
     setDurationSec(0);
 
-    // Use the ref to get the LIVE session (avoids stale closure after addEvaluation)
     const liveSession = sessionRef.current ?? session;
     const liveTotalQuestions = liveSession.questions.length;
 
-    // If no more questions left, build the final report
     if (currentQuestionIndex >= liveTotalQuestions) {
-      setIsAiThinking(true);
-      try {
-        const report = await generateReport(liveSession);
-        completeInterview(report);
-        onComplete(report);
-      } catch (err: unknown) {
-        console.error(err);
-        showToastError('Failed to generate final report. Building base report.');
-        // Fallback report
-        const fallbackReport = {
-          overallScore: 75,
-          scores: { technicalAccuracy: 7.5, communication: 7.5, confidence: 7.5, problemSolving: 7.5, optimizationKnowledge: 7.5, complexityUnderstanding: 7.5 },
-          strengths: ['Algorithmic correctness'],
-          weaknesses: ['Refactoring edge cases'],
-          suggestedTopics: ['Dynamic Programming'],
-          recommendedProblems: ['Two Sum'],
-          badges: [],
-          detailedFeedback: [],
-          summary: 'Interview finished successfully.'
-        };
-        completeInterview(fallbackReport);
-        onComplete(fallbackReport);
-      } finally {
-        setIsAiThinking(false);
-      }
+      await requestFinalReport();
     }
   };
 
@@ -169,7 +156,20 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
         </div>
 
         {/* Live Active Q&A */}
-        {evaluation ? (
+        {reportError ? (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-6 space-y-4">
+            <h3 className="text-sm font-bold text-rose-300">Report Generation Failed</h3>
+            <p className="text-xs text-white/70">{reportError}</p>
+            <button
+              type="button"
+              onClick={() => void requestFinalReport()}
+              disabled={isAiThinking}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+            >
+              {isAiThinking ? 'Generating Report...' : 'Retry Report Generation'}
+            </button>
+          </div>
+        ) : evaluation ? (
           /* Evaluation display card */
           <div className="rounded-2xl border border-[#262835] bg-gradient-to-br from-[#1c1d27] via-[#12131a] to-[#0d0e14] p-5 sm:p-6 space-y-4 shadow-2xl select-none relative overflow-hidden hover:border-[#343647] transition-all duration-300">
             <div className="absolute inset-0 bg-gradient-to-b from-emerald-500/[0.02] to-transparent pointer-events-none" />
@@ -231,6 +231,22 @@ export const InterviewScreen: React.FC<InterviewScreenProps> = ({ onComplete }) 
                 totalQuestions={totalQuestions}
                 isAiThinking={isAiThinking}
               />
+              {evaluationError && pendingEvaluation && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-rose-300">AI Evaluation Error</p>
+                    <p className="text-[11px] text-white/70">{evaluationError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void runAnswerEvaluation(pendingEvaluation.question, pendingEvaluation.answer)}
+                    disabled={isAiThinking}
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shrink-0 cursor-pointer"
+                  >
+                    Retry Evaluation
+                  </button>
+                </div>
+              )}
               <AnswerInput onSubmit={handleAnswerSubmit} disabled={isAiThinking} />
             </div>
           )

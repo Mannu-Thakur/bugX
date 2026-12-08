@@ -13,6 +13,8 @@ class UserBase(BaseModel):
 
 class UserProfile(UserBase):
     id: uuid.UUID
+    # Allow legacy/seeded `.local` admin emails to serialize on output while UserBase validates input.
+    email: str = Field(..., max_length=255)
     role: str
     avatar_url: Optional[str] = None
     leetcode_url: Optional[str] = None

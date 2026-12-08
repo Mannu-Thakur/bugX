@@ -1,13 +1,12 @@
 import React, { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CheckCircle, Terminal, Lightbulb, Clock, ChevronRight, ChevronLeft, Lock, BookOpen, Layout, Sparkles } from 'lucide-react';
+import { ArrowLeft, CheckCircle, Terminal, Lightbulb, Clock, ChevronRight, ChevronLeft, Lock, BookOpen, Layout, Sparkles, Brain } from 'lucide-react';
 import { api } from '../../shared/lib/api';
 import { BugXLogo } from '../../shared/ui/logo/BugXLogo';
 import { userStorage } from '../../shared/lib/userState';
 import type { SubmissionResponse, SubmissionResultResponse } from '../../shared/lib/api';
 import { safeParseDate } from '../../shared/lib/date';
-import { MOCK_PROBLEM_DETAILS } from '../../shared/lib/mockData';
 import { Button } from '../../shared/ui/button/Button';
 import { useAuth } from '../auth/useAuth';
 import { useToast } from '../../shared/ui/toast/ToastProvider';
@@ -15,7 +14,7 @@ import { SplitPane } from './components/SplitPane';
 import { TestCasePanel } from './components/TestCasePanel';
 import { ProblemDescription } from './components/ProblemDescription';
 import { cn } from '../../shared/lib/cn';
-import { XProvider, useX } from '../x/XContext';
+import { useX } from '../x/XContext';
 import { XPanel } from '../x/XPanel';
 import { AiCoachProvider, useAiCoach } from '../coach/AiCoachContext';
 import { AiCoachPanel } from '../coach/AiCoachPanel';
@@ -25,7 +24,17 @@ const CodeEditor = lazy(() => import('./components/CodeEditor').then(module => (
 // Inner component that consumes XContext
 const ProblemDetailInner: React.FC = () => {
   const { isOpen: isXOpen, togglePanel: toggleX, closePanel: closeX } = useX();
-  const { isCoachOpen, closeCoach } = useAiCoach();
+  const { isCoachOpen, toggleCoach, closeCoach } = useAiCoach();
+
+  const handleToggleX = () => {
+    if (!isXOpen) closeCoach();
+    toggleX();
+  };
+
+  const handleToggleCoach = () => {
+    if (!isCoachOpen) closeX();
+    toggleCoach();
+  };
   const { slug } = useParams<{ slug: string }>();
 
   // Ensure AI panel is closed by default when opening any problem (showing Question & Code panels)
@@ -39,18 +48,9 @@ const ProblemDetailInner: React.FC = () => {
   const { error: showToastError, success: showToastSuccess, registerBackgroundSubmission, setActivePageSubmissionId, markSubmissionHandled } = useToast();
 
   // Fetch Problem details
-  const { data: problem, isLoading, isError, error } = useQuery({
+  const { data: problem, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['problems', 'detail', slug],
-    queryFn: async () => {
-      try {
-        return await api.problems.get(slug || '');
-      } catch {
-        // Offline fallback
-        const mock = MOCK_PROBLEM_DETAILS[slug || ''];
-        if (mock) return mock;
-        throw new Error('Problem not found');
-      }
-    },
+    queryFn: () => api.problems.get(slug || ''),
     enabled: !!slug,
     retry: 0,
   });
@@ -766,12 +766,17 @@ const [isRunning, setIsRunning] = useState(false);
         <p className="text-gray-500 text-sm max-w-md mx-auto">
           {error instanceof Error ? error.message : "The problem could not be found or has not been published yet."}
         </p>
-        <Link to="/problems">
-          <Button variant="outline" className="mt-4">
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back to Catalog
+        <div className="flex items-center justify-center gap-3 mt-4">
+          <Button variant="outline" onClick={() => void refetch()} className="cursor-pointer">
+            Retry
           </Button>
-        </Link>
+          <Link to="/problems">
+            <Button variant="outline" className="cursor-pointer">
+              <ArrowLeft className="w-4 h-4 mr-2" />
+              Back to Catalog
+            </Button>
+          </Link>
+        </div>
       </div>
     );
   }
@@ -1000,7 +1005,7 @@ const [isRunning, setIsRunning] = useState(false);
           <button
             onClick={() => setActiveTab('description')}
             className={cn(
-              "px-4 py-2 text-[13px] font-medium transition-all relative cursor-pointer flex items-center gap-1.5 shrink-0",
+              "px-2.5 2xl:px-3.5 py-2 text-[13px] font-medium transition-all relative cursor-pointer flex items-center gap-1.5 shrink-0",
               activeTab === 'description' ? "text-white" : "text-[#eff1f6bf] hover:text-white"
             )}
           >
@@ -1010,14 +1015,14 @@ const [isRunning, setIsRunning] = useState(false);
           </button>
           <button
             onClick={() => { setComingSoonFeature('Editorial'); setShowComingSoon(true); }}
-            className="px-4 py-2 text-[13px] font-medium text-[#eff1f6bf] hover:text-white transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+            className="px-2.5 2xl:px-3.5 py-2 text-[13px] font-medium text-[#eff1f6bf] hover:text-white transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
           >
             <BookOpen className="w-3.5 h-3.5" />
             Editorial
           </button>
           <button
             onClick={() => { setComingSoonFeature('Solutions'); setShowComingSoon(true); }}
-            className="px-4 py-2 text-[13px] font-medium text-[#eff1f6bf] hover:text-white transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+            className="px-2.5 2xl:px-3.5 py-2 text-[13px] font-medium text-[#eff1f6bf] hover:text-white transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
           >
             <Lightbulb className="w-3.5 h-3.5" />
             Solutions
@@ -1025,7 +1030,7 @@ const [isRunning, setIsRunning] = useState(false);
           <button
             onClick={() => { setActiveTab('submissions'); if (user) refetchSubmissions(); }}
             className={cn(
-              "px-4 py-2 text-[13px] font-medium transition-all relative cursor-pointer flex items-center gap-1.5 shrink-0",
+              "px-2.5 2xl:px-3.5 py-2 text-[13px] font-medium transition-all relative cursor-pointer flex items-center gap-1.5 shrink-0",
               activeTab === 'submissions' ? "text-white" : "text-[#eff1f6bf] hover:text-white"
             )}
           >
@@ -1035,10 +1040,25 @@ const [isRunning, setIsRunning] = useState(false);
           </button>
         </div>
 
-        {/* Ask AI — always visible, pinned to right, never clipped */}
-        <div className="shrink-0 pr-1.5 pl-1">
+        {/* AI Coach & Ask AI — always visible, pinned to right, never clipped */}
+        <div className="shrink-0 pr-1.5 pl-1 flex items-center gap-1.5">
           <button
-            onClick={toggleX}
+            type="button"
+            onClick={handleToggleCoach}
+            className={cn(
+              "flex items-center gap-1 px-2 xl:px-2.5 h-7 rounded-lg text-[11px] font-bold transition-all cursor-pointer border",
+              isCoachOpen
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                : "bg-white/[0.04] text-[#eff1f6bf] border-white/[0.08] hover:text-white hover:bg-white/[0.08]"
+            )}
+            title="Open AI Socratic Coach"
+          >
+            <Brain className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden xl:inline">Coach</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleX}
             className={cn(
               "w-8 h-8 flex items-center justify-center rounded-full transition-all cursor-pointer overflow-hidden",
               isXOpen
@@ -1090,7 +1110,7 @@ const [isRunning, setIsRunning] = useState(false);
             submissionCooldown={submissionCooldown}
             onToggleNotes={handleToggleNotes}
             hasNotes={notes.trim().length > 0}
-            onToggleX={toggleX}
+            onToggleX={handleToggleX}
             isXOpen={isXOpen}
             onToggleDescription={() => setIsDescOpen(prev => !prev)}
             isDescriptionOpen={isDescOpen}
@@ -1354,128 +1374,41 @@ const [isRunning, setIsRunning] = useState(false);
             </div>
           </div>
         ) : isLargeScreen ? (
-          isDescOpen ? (
-            // Description pane is visible
-            !isXOpen && !isCoachOpen ? (
-              // Plain 2-pane: description | editor
+          <SplitPane
+            id="x-panel-split"
+            left={
               <SplitPane
                 id="description-editor-split"
-                left={renderDescriptionPane()}
+                left={isDescOpen ? renderDescriptionPane() : undefined}
                 right={renderEditorWorkspace()}
                 initialLeftWidthPercent={42}
               />
-            ) : !isXOpen && isCoachOpen ? (
-              // 3-pane: (description | editor) | coach
-              <SplitPane
-                id="coach-panel-split"
-                left={
-                  <SplitPane
-                    id="description-editor-split"
-                    left={renderDescriptionPane()}
-                    right={renderEditorWorkspace()}
-                    initialLeftWidthPercent={42}
+            }
+            right={
+              isCoachOpen ? (
+                renderCoachPanel()
+              ) : isXOpen ? (
+                <div
+                  className="h-full overflow-hidden rounded-xl bg-[#1e1e1e]"
+                  style={{ border: 'none' }}
+                >
+                  <XPanel
+                    code={code}
+                    language={language}
+                    problemTitle={problem.title}
+                    problemStatement={problem.description || ''}
+                    constraints={problem.constraints || ''}
+                    compilerError={activeSubmission?.status === 'COMPILE_ERROR' ? activeSubmission.error_message || '' : ''}
+                    runtimeError={activeSubmission?.status === 'RUNTIME_ERROR' ? activeSubmission.error_message || '' : ''}
+                    sampleInput={problem.sample_test_cases?.[0]?.input || ''}
+                    problemSlug={problem.slug}
+                    onClose={handleToggleX}
                   />
-                }
-                right={renderCoachPanel()}
-                initialLeftWidthPercent={72}
-              />
-            ) : isXOpen && !isCoachOpen ? (
-              // 3-pane: (description | editor) | X
-              <SplitPane
-                id="x-panel-split"
-                left={
-                  <SplitPane
-                    id="description-editor-split"
-                    left={renderDescriptionPane()}
-                    right={renderEditorWorkspace()}
-                    initialLeftWidthPercent={42}
-                  />
-                }
-                right={
-                  <div
-                    className="h-full overflow-hidden rounded-xl bg-[#1e1e1e]"
-                    style={{ border: 'none' }}
-                  >
-                    <XPanel
-                      code={code}
-                      language={language}
-                      problemTitle={problem.title}
-                      problemStatement={problem.description || ''}
-                      constraints={problem.constraints || ''}
-                      compilerError={activeSubmission?.status === 'COMPILE_ERROR' ? activeSubmission.error_message || '' : ''}
-                      runtimeError={activeSubmission?.status === 'RUNTIME_ERROR' ? activeSubmission.error_message || '' : ''}
-                      sampleInput={problem.sample_test_cases?.[0]?.input || ''}
-                      problemSlug={problem.slug}
-                      onClose={toggleX}
-                    />
-                  </div>
-                }
-                initialLeftWidthPercent={75}
-              />
-            ) : (
-              // Both open: (description | editor) | coach (coach wins)
-              <SplitPane
-                id="coach-panel-split"
-                left={
-                  <SplitPane
-                    id="description-editor-split"
-                    left={renderDescriptionPane()}
-                    right={renderEditorWorkspace()}
-                    initialLeftWidthPercent={42}
-                  />
-                }
-                right={renderCoachPanel()}
-                initialLeftWidthPercent={72}
-              />
-            )
-          ) : (
-            // No description pane
-            !isXOpen && !isCoachOpen ? (
-              <div className="flex-1 h-full min-w-0">
-                {renderEditorWorkspace()}
-              </div>
-            ) : !isXOpen && isCoachOpen ? (
-              <SplitPane
-                id="coach-panel-split"
-                left={renderEditorWorkspace()}
-                right={renderCoachPanel()}
-                initialLeftWidthPercent={70}
-              />
-            ) : isXOpen && !isCoachOpen ? (
-              <SplitPane
-                id="x-panel-split"
-                left={renderEditorWorkspace()}
-                right={
-                  <div
-                    className="h-full overflow-hidden rounded-xl bg-[#1e1e1e]"
-                    style={{ border: 'none' }}
-                  >
-                    <XPanel
-                      code={code}
-                      language={language}
-                      problemTitle={problem.title}
-                      problemStatement={problem.description || ''}
-                      constraints={problem.constraints || ''}
-                      compilerError={activeSubmission?.status === 'COMPILE_ERROR' ? activeSubmission.error_message || '' : ''}
-                      runtimeError={activeSubmission?.status === 'RUNTIME_ERROR' ? activeSubmission.error_message || '' : ''}
-                      sampleInput={problem.sample_test_cases?.[0]?.input || ''}
-                      problemSlug={problem.slug}
-                      onClose={toggleX}
-                    />
-                  </div>
-                }
-                initialLeftWidthPercent={70}
-              />
-            ) : (
-              // Both open: editor | coach (coach wins)
-              <SplitPane
-                id="coach-panel-split"
-                left={renderEditorWorkspace()}
-                right={renderCoachPanel()}
-                initialLeftWidthPercent={70}
-              />
-            )
-          )
+                </div>
+              ) : undefined
+            }
+            initialLeftWidthPercent={isDescOpen ? 75 : 70}
+          />
         ) : (
           <div className="flex flex-col h-full overflow-hidden">
             {/* Mobile Tab Switcher */}
@@ -1634,11 +1567,9 @@ const [isRunning, setIsRunning] = useState(false);
 
 export const ProblemDetailPage: React.FC = () => {
   return (
-    <XProvider>
-      <AiCoachProvider>
-        <ProblemDetailInner />
-      </AiCoachProvider>
-    </XProvider>
+    <AiCoachProvider>
+      <ProblemDetailInner />
+    </AiCoachProvider>
   );
 };
 

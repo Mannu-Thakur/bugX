@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -12,8 +14,30 @@ from app.repositories.submission_repo import SubmissionRepo
 from app.schemas.submission import SubmissionCreate
 from app.services.rate_limit_service import RateLimitService
 from app.core.config import get_settings
+from app.workers.submission_worker import execute_submission_job
 from redis.asyncio import Redis
 from app.models.submission import SubmissionStatus
+
+logger = logging.getLogger(__name__)
+_LOCAL_SUBMISSION_TASKS: set[asyncio.Task] = set()
+
+
+def _log_local_submission_done(task: asyncio.Task) -> None:
+    """Remove completed dev submission tasks and log unexpected background errors."""
+    _LOCAL_SUBMISSION_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Inline dev submission execution failed: %s", exc, exc_info=exc)
+
+
+def _schedule_local_submission_execution(submission_id: UUID) -> None:
+    """Run a newly created submission in-process when Redis is unavailable in dev."""
+    task = asyncio.create_task(execute_submission_job(submission_id, redis_client=None))
+    _LOCAL_SUBMISSION_TASKS.add(task)
+    task.add_done_callback(_log_local_submission_done)
+
 
 class SubmissionController:
     @staticmethod
@@ -151,6 +175,14 @@ class SubmissionController:
         try:
             await redis_client.lpush("submission_queue", queue_payload)
         except Exception as queue_err:
+            if settings.is_development:
+                logger.warning(
+                    "Redis submission_queue unavailable in dev (%s); executing submission %s inline.",
+                    queue_err,
+                    submission.id,
+                )
+                _schedule_local_submission_execution(submission.id)
+                return {"id": submission.id, "status": submission.status}
             # The row is durable in Postgres, but there is no reliable worker
             # path while Redis is unavailable. Mark it terminal instead of
             # returning a job that may remain PENDING forever.

@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 
 interface SplitPaneProps {
-  left: React.ReactNode;
-  right: React.ReactNode;
+  left?: React.ReactNode;
+  right?: React.ReactNode;
   initialLeftWidthPercent?: number;
   minLeftWidthPercent?: number;
   maxLeftWidthPercent?: number;
@@ -88,36 +88,46 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
     };
   }, [id, minLeftWidthPercent, maxLeftWidthPercent]);
 
+  const hasLeft = left !== undefined && left !== null && left !== false;
+  const hasRight = right !== undefined && right !== null && right !== false;
+  const showDivider = hasLeft && hasRight;
+
   return (
     <div
       ref={containerRef}
-      className="flex w-full h-full bg-[#0a0a0c] gap-[3px]"
+      className={`flex w-full h-full bg-[#0a0a0c] ${showDivider ? 'gap-[3px]' : 'gap-0'}`}
     >
       {/* Left Pane */}
-      <div
-        className="h-full overflow-hidden rounded-xl bg-dark-panel flex flex-col"
-        style={{ width: `${leftWidth}%`, border: 'none' }}
-      >
-        {left}
-      </div>
+      {hasLeft && (
+        <div
+          className="h-full overflow-hidden rounded-xl bg-dark-panel flex flex-col"
+          style={{ width: showDivider ? `${leftWidth}%` : '100%', border: 'none' }}
+        >
+          {left}
+        </div>
+      )}
 
       {/* Divider */}
-      <div
-        onMouseDown={startResize}
-        onTouchStart={startResize}
-        className="w-[3px] h-full cursor-col-resize flex flex-col justify-center items-center select-none z-10 group shrink-0"
-        style={{ background: '#0a0a0c' }}
-      >
-        <div className="w-px h-10 bg-white/[0.05] group-hover:bg-white/25 rounded-full transition-colors duration-200" />
-      </div>
+      {showDivider && (
+        <div
+          onMouseDown={startResize}
+          onTouchStart={startResize}
+          className="w-[3px] h-full cursor-col-resize flex flex-col justify-center items-center select-none z-10 group shrink-0"
+          style={{ background: '#0a0a0c' }}
+        >
+          <div className="w-px h-10 bg-white/[0.05] group-hover:bg-white/25 rounded-full transition-colors duration-200" />
+        </div>
+      )}
 
       {/* Right Pane */}
-      <div
-        className="h-full overflow-hidden flex-1 flex flex-col"
-        style={{ width: `${100 - leftWidth}%` }}
-      >
-        {right}
-      </div>
+      {hasRight && (
+        <div
+          className="h-full overflow-hidden flex-1 flex flex-col"
+          style={{ width: showDivider ? `${100 - leftWidth}%` : '100%' }}
+        >
+          {right}
+        </div>
+      )}
     </div>
   );
 };

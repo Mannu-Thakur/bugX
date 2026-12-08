@@ -234,7 +234,54 @@ async def get_metrics():
             "source_distribution": METRICS["source_distribution"].copy()
         }
 
+_STALE_DESCRIPTION_MARKERS = (
+    "google-style problem placeholder",
+    "backup compiler engine",
+    "analyze the inputs to optimize both runtime",
+)
+
+
+def _is_problem_stale(problem: Problem) -> bool:
+    """Return True when an existing Problem row holds only fallback/placeholder text."""
+    if not problem.description:
+        return False
+    desc_lower = problem.description.lower()
+    return any(marker in desc_lower for marker in _STALE_DESCRIPTION_MARKERS)
+
+
 class ImportOrchestrator:
+    @classmethod
+    async def _finalize_existing_problem(
+        cls,
+        session: AsyncSession,
+        problem: Problem,
+        source: str,
+        raw_query: str,
+        start_time: float,
+        job_id: str = None,
+    ) -> Problem:
+        """Record metrics, alias cache entry, and job completion for an existing non-stale Problem."""
+        elapsed = time.time() - start_time
+        await record_metric("successful_imports")
+        await record_metric("total_import_time_s", elapsed)
+        await record_metric_latency(elapsed)
+        await record_metric(source, 1, "source_distribution")
+
+        try:
+            await AliasDatabase.set(session, source, raw_query, problem.slug)
+        except Exception as cache_err:
+            logger.warning(f"Failed to cache alias: {cache_err}")
+
+        if job_id:
+            from app.services.import_job_manager import ImportJobManager
+            diff = problem.difficulty.name if hasattr(problem.difficulty, "name") else str(problem.difficulty)
+            await ImportJobManager.complete_job(job_id, problem.slug, {
+                "title": problem.title,
+                "difficulty": diff,
+                "source": source,
+            })
+        return problem
+
     @classmethod
     async def import_problem(cls, session: AsyncSession, url_or_slug: str, job_id: str = None) -> Problem:
         start_time = time.time()
@@ -341,6 +388,31 @@ class ImportOrchestrator:
                 "score": 1.0,
                 "direct": True
             })
+
+        # 3.2 Early DB short-circuit before hitting external LeetCode/GFG APIs
+        early_slugs = []
+        for cand in candidates:
+            s = (cand.get("slug") or "").strip().lower()
+            if s and s not in early_slugs:
+                early_slugs.append(s)
+        plain_slug = re.sub(r"^(google|leetcode|gfg):", "", url_or_slug_clean.lower()).strip()
+        if "/" not in plain_slug:
+            plain_slug = re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", plain_slug)).strip("-")
+            if plain_slug and plain_slug not in early_slugs:
+                early_slugs.append(plain_slug)
+
+        for candidate_slug in early_slugs:
+            try:
+                early_res = await session.execute(select(Problem).where(Problem.slug == candidate_slug))
+                existing_problem = early_res.scalar_one_or_none()
+                if isinstance(existing_problem, Problem) and not _is_problem_stale(existing_problem):
+                    logger.info(f"[EARLY_DB_HIT] Problem '{existing_problem.slug}' already exists in DB. Skipping external APIs.")
+                    chosen_source = existing_problem.source or platform or "leetcode"
+                    return await cls._finalize_existing_problem(
+                        session, existing_problem, chosen_source, url_or_slug_clean, start_time, job_id
+                    )
+            except Exception as early_err:
+                logger.debug(f"[EARLY_DB_HIT] Lookup error for '{candidate_slug}': {early_err}")
 
         # 3.5 Check Candidates Cache
         norm_q = normalize_title_aggressive(url_or_slug_clean)
@@ -624,69 +696,25 @@ class ImportOrchestrator:
             title_res = await session.execute(title_stmt)
             title_existing = title_res.scalar_one_or_none()
             if title_existing:
-                title_stale = False
-                if title_existing.description:
-                    desc_l = title_existing.description.lower()
-                    if ("google-style problem placeholder" in desc_l or
-                            "backup compiler engine" in desc_l or
-                            "analyze the inputs to optimize both runtime" in desc_l):
-                        title_stale = True
-                if not title_stale:
+                if not _is_problem_stale(title_existing):
                     logger.info(
                         f"[DB_SAVE] Problem with title '{dto['title']}' already exists "
                         f"(slug: '{title_existing.slug}'). Returning existing to avoid duplicate."
                     )
-                    elapsed = time.time() - start_time
-                    await record_metric("successful_imports")
-                    await record_metric("total_import_time_s", elapsed)
-                    await record_metric_latency(elapsed)
-                    await record_metric(chosen_source, 1, "source_distribution")
-                    try:
-                        await AliasDatabase.set(session, chosen_source, url_or_slug_clean, title_existing.slug)
-                    except Exception as cache_err:
-                        logger.warning(f"Failed to cache alias: {cache_err}")
-                    if job_id:
-                        from app.services.import_job_manager import ImportJobManager
-                        await ImportJobManager.complete_job(job_id, title_existing.slug, {
-                            "title": title_existing.title,
-                            "difficulty": title_existing.difficulty.name if hasattr(title_existing.difficulty, "name") else str(title_existing.difficulty),
-                            "source": chosen_source
-                        })
-                    return title_existing
+                    return await cls._finalize_existing_problem(
+                        session, title_existing, chosen_source, url_or_slug_clean, start_time, job_id
+                    )
             # ─────────────────────────────────────────────────────────────────────
 
             exist_stmt = select(Problem).where(Problem.slug == dto["slug"])
             res = await session.execute(exist_stmt)
             existing = res.scalar_one_or_none()
             if existing:
-                is_stale = False
-                if existing.description:
-                    desc_lower = existing.description.lower()
-                    if "google-style problem placeholder" in desc_lower or \
-                       "backup compiler engine" in desc_lower or \
-                       "analyze the inputs to optimize both runtime" in desc_lower:
-                        is_stale = True
-                if not is_stale:
+                if not _is_problem_stale(existing):
                     logger.info(f"Problem '{dto['slug']}' already exists. Returning existing.")
-                    elapsed = time.time() - start_time
-                    await record_metric("successful_imports")
-                    await record_metric("total_import_time_s", elapsed)
-                    await record_metric_latency(elapsed)
-                    await record_metric(chosen_source, 1, "source_distribution")
-                    
-                    try:
-                        await AliasDatabase.set(session, chosen_source, url_or_slug_clean, dto["slug"])
-                    except Exception as cache_err:
-                        logger.warning(f"Failed to cache alias: {cache_err}")
-                        
-                    if job_id:
-                        from app.services.import_job_manager import ImportJobManager
-                        await ImportJobManager.complete_job(job_id, dto["slug"], {
-                            "title": dto["title"],
-                            "difficulty": dto["difficulty"].name,
-                            "source": chosen_source
-                        })
-                    return existing
+                    return await cls._finalize_existing_problem(
+                        session, existing, chosen_source, url_or_slug_clean, start_time, job_id
+                    )
                 else:
                     logger.info(f"Purging stale placeholder problem '{dto['slug']}'...")
                     await session.delete(existing)

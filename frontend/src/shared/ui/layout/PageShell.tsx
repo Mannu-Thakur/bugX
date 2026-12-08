@@ -709,18 +709,18 @@ export const PageShell: React.FC<{ children: React.ReactNode; fullWidth?: boolea
                   <UserMenu onEditProfile={() => setEditProfileOpen(true)} />
                 </div>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <NavLink
                     to="/login"
                     className={({ isActive }) =>
-                      cn("px-4 py-1.5 text-sm font-medium transition-colors duration-150 rounded-md", isActive ? "text-white bg-dark-hover" : "text-[#eff1f6bf] hover:text-white")
+                      cn("px-3.5 py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors duration-150 rounded-md", isActive ? "text-white bg-dark-hover" : "text-[#eff1f6bf] hover:text-white")
                     }
                   >
                     Login
                   </NavLink>
                   <NavLink
                     to="/register"
-                    className="px-4 py-1.5 text-sm font-semibold bg-[#4F7DFF] hover:bg-[#6B8FFF] text-white rounded-md transition-colors duration-150 shadow-sm shadow-[#4F7DFF]/10 active:scale-[0.98]"
+                    className="px-3.5 py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 bg-[#4F7DFF] hover:bg-[#6B8FFF] text-white rounded-md transition-colors duration-150 shadow-sm shadow-[#4F7DFF]/10 active:scale-[0.98]"
                   >
                     Sign Up
                   </NavLink>
@@ -809,7 +809,8 @@ export const PageShell: React.FC<{ children: React.ReactNode; fullWidth?: boolea
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  setAiModalOpen(true);
+                  setSettingsInitialTab('x');
+                  setSettingsOpen(true);
                 }}
                 className="flex items-center gap-3 w-full px-3 py-2 text-left text-[#d97706] hover:text-amber-500 hover:bg-dark-hover text-base rounded-md"
               >

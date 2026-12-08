@@ -1,12 +1,15 @@
 // Phase 5 — TanStack Query hooks for profile data
 import { useQuery } from '@tanstack/react-query';
 import { fetchUserStats, fetchPlatformStats, fetchUserSubmissions, fetchPublicProfile } from './api';
+import { useAuth } from '../auth/useAuth';
 
-/** Fetch the authenticated user's stats. Stale for 60 s. */
+/** Fetch the authenticated user's stats when logged in. */
 export function useUserStats() {
+  const { user } = useAuth();
   return useQuery({
-    queryKey: ['user-stats'],
+    queryKey: ['user-stats', user?.id],
     queryFn: () => fetchUserStats(),
+    enabled: !!user,
     staleTime: 5_000,
     retry: 1,
   });

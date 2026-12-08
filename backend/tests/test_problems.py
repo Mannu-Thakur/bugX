@@ -644,3 +644,48 @@ async def test_problem_visibility_isolation(client: AsyncClient, db: AsyncSessio
     assert "palindrome-partitioning" in b_items_2
 
 
+@pytest.mark.asyncio
+async def test_random_problem_filters_company_and_topic(client: AsyncClient, db: AsyncSession):
+    import uuid
+    from app.models.problem import Problem, DifficultyEnum
+    from app.models.company import Company
+    from app.models.topic import Topic
+
+    company = Company(id=uuid.uuid4(), name="AcmeCorp", slug="acmecorp")
+    topic = Topic(id=uuid.uuid4(), name="Dynamic Programming", slug="dp-filter")
+    db.add_all([company, topic])
+    await db.flush()
+
+    p_match = Problem(
+        id=uuid.uuid4(),
+        slug="acme-dp-match",
+        title="Acme DP Match",
+        description="Matching problem",
+        difficulty=DifficultyEnum.MEDIUM,
+        score_base=200,
+        is_published=True,
+        is_public=True,
+        companies=[company],
+        topics=[topic],
+    )
+    p_other = Problem(
+        id=uuid.uuid4(),
+        slug="other-prob-nomatch",
+        title="Other Problem",
+        description="Non-matching problem",
+        difficulty=DifficultyEnum.MEDIUM,
+        score_base=200,
+        is_published=True,
+        is_public=True,
+    )
+    db.add_all([p_match, p_other])
+    await db.commit()
+
+    resp = await client.get("/api/v1/problems/random?company=acmecorp&topic=dp-filter")
+    assert resp.status_code == 200
+    assert resp.json()["slug"] == "acme-dp-match"
+
+    miss_resp = await client.get("/api/v1/problems/random?company=nonexistent-company")
+    assert miss_resp.status_code == 404
+
+

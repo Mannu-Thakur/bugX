@@ -262,7 +262,7 @@ const XMessageBubble: React.FC<XMessageBubbleProps> = ({ message, onRegenerate, 
                 {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}<span>{copied ? "Copied" : "Copy"}</span>
               </button>
             )}
-            {onRegenerate && (
+            {onRegenerate && (message.content || !message.error) && (
               <button onClick={onRegenerate} className="text-gray-500 hover:text-gray-300 transition-colors cursor-pointer flex items-center gap-1 bg-transparent border-0 p-0" title="Retry">
                 <RefreshCw className="w-3 h-3" /><span>Retry</span>
               </button>

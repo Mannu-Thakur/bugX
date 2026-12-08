@@ -85,10 +85,5 @@ export const getHintsForProblem = (slug: string): string[] => {
   if (slug && PROBLEM_HINTS[slug]) {
     return PROBLEM_HINTS[slug];
   }
-  // Fallback default hints
-  return [
-    "Analyze the problem's constraints. If N is small (e.g., N <= 20), backtracking is feasible. For N <= 10^5, aim for O(N) or O(N log N).",
-    "Identify if this is a standard problem type: is it about paths (DFS/BFS), subsets (Backtracking), optimization (Greedy/DP), or range queries?",
-    "Write down a brute force algorithm first. See where duplicate calculations occur, and think of how to store results (Caching/Memoization) to optimize."
-  ];
+  return [];
 };

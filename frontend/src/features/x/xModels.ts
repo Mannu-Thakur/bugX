@@ -396,6 +396,13 @@ export const PROVIDERS: XProvider[] = [
 export const DEFAULT_MODEL_ID = 'llama-3.3-70b-versatile';
 export const DEFAULT_PROVIDER_ID: ProviderId = 'groq';
 
+export function isValidApiKey(key?: string | null): boolean {
+  if (!key) return false;
+  const trimmed = key.trim();
+  if (!trimmed || trimmed === 'platform' || trimmed.startsWith('YOUR_')) return false;
+  return true;
+}
+
 export function getProviderById(id: ProviderId): XProvider | undefined {
   return PROVIDERS.find(p => p.id === id);
 }

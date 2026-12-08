@@ -3,7 +3,6 @@ import { X, Clock, Code, Keyboard, Sparkles, Activity } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { useAuth } from '../../../features/auth/useAuth';
 import { userStorage } from '../../lib/userState';
-import { XProvider } from '../../../features/x/XContext';
 import { XSettings } from '../../../features/x/XSettings';
 import { api, SESSION_ID } from '../../lib/api';
 import { ENV } from '../../config/env';
@@ -465,9 +464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
 
             {activeTab === 'x' && (
               <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-1">
-                <XProvider>
-                  <XSettings />
-                </XProvider>
+                <XSettings />
               </div>
             )}
 
