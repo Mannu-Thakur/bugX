@@ -1,12 +1,16 @@
+import asyncio
 from dataclasses import dataclass
 from email.parser import BytesParser
 from email.policy import default
-from pathlib import Path
+import mimetypes
+from pathlib import Path, PurePosixPath
 import logging
 import re
 import unicodedata
+from urllib.parse import quote
 
-from fastapi import HTTPException, Request, status
+from fastapi import HTTPException, Request, Response, status
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.config import get_settings
 
@@ -37,6 +41,206 @@ def storage_root() -> Path:
                 root,
             )
     return root
+
+
+def is_s3_storage() -> bool:
+    return get_settings().STORAGE_BACKEND.strip().lower() == "s3"
+
+
+def _normalize_relative_key(relative_path: str) -> str:
+    posix = PurePosixPath(relative_path.replace("\\", "/").lstrip("/"))
+    if not posix.parts or any(part in {"", ".", ".."} for part in posix.parts):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stored path")
+    return posix.as_posix()
+
+
+def _s3_object_key(relative_path: str) -> str:
+    clean = _normalize_relative_key(relative_path)
+    prefix = get_settings().S3_PREFIX.strip().strip("/")
+    return f"{prefix}/{clean}" if prefix else clean
+
+
+def resolve_local_stored_path(stored_path: str) -> Path:
+    root = storage_root().resolve()
+    clean = _normalize_relative_key(stored_path)
+    path = (root / clean).resolve()
+    if root != path and root not in path.parents:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stored path")
+    return path
+
+
+def _create_s3_client():
+    try:
+        import boto3
+    except ImportError as exc:
+        raise RuntimeError(
+            "boto3 is required when STORAGE_BACKEND=s3. Install backend/requirements.txt."
+        ) from exc
+
+    settings = get_settings()
+    kwargs: dict = {}
+    if settings.AWS_REGION.strip():
+        kwargs["region_name"] = settings.AWS_REGION.strip()
+    if settings.S3_ENDPOINT_URL.strip():
+        kwargs["endpoint_url"] = settings.S3_ENDPOINT_URL.strip()
+    return boto3.client("s3", **kwargs)
+
+
+def _s3_put_sync(key: str, data: bytes, content_type: str) -> None:
+    settings = get_settings()
+    client = _create_s3_client()
+    client.put_object(
+        Bucket=settings.S3_BUCKET.strip(),
+        Key=key,
+        Body=data,
+        ContentType=content_type or "application/octet-stream",
+    )
+
+
+def _s3_delete_sync(key: str) -> None:
+    settings = get_settings()
+    client = _create_s3_client()
+    client.delete_object(Bucket=settings.S3_BUCKET.strip(), Key=key)
+
+
+def _s3_get_sync(key: str) -> dict:
+    settings = get_settings()
+    client = _create_s3_client()
+    return client.get_object(Bucket=settings.S3_BUCKET.strip(), Key=key)
+
+
+def _is_s3_not_found(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    code = str(response.get("Error", {}).get("Code", ""))
+    http_code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in {"NoSuchKey", "404", "NotFound"} or http_code == 404
+
+
+def public_avatar_url(stored_name: str) -> str:
+    """Return URL stored on User.avatar_url for local or S3/CloudFront avatars."""
+    settings = get_settings()
+    if is_s3_storage() and settings.S3_PUBLIC_BASE_URL.strip():
+        base = settings.S3_PUBLIC_BASE_URL.strip().rstrip("/")
+        key = _s3_object_key(f"public/avatars/{stored_name}")
+        return f"{base}/{key}"
+    return f"/uploads/avatars/{stored_name}"
+
+
+async def put_stored_bytes(
+    relative_path: str,
+    data: bytes,
+    content_type: str = "application/octet-stream",
+) -> str:
+    """Persist bytes to local storage or S3 based on STORAGE_BACKEND."""
+    clean = _normalize_relative_key(relative_path)
+    if is_s3_storage():
+        key = _s3_object_key(clean)
+        try:
+            await asyncio.to_thread(_s3_put_sync, key, data, content_type)
+        except Exception as exc:
+            logger.error("S3 upload failed for key=%s: %s", key, type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Object storage upload failed",
+            ) from exc
+        return clean
+
+    target_path = resolve_local_stored_path(clean)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_bytes(data)
+    return clean
+
+
+async def delete_stored_object(relative_path: str) -> None:
+    """Delete an object from local storage or S3."""
+    clean = _normalize_relative_key(relative_path)
+    if is_s3_storage():
+        key = _s3_object_key(clean)
+        try:
+            await asyncio.to_thread(_s3_delete_sync, key)
+        except Exception as exc:
+            logger.error("S3 delete failed for key=%s: %s", key, type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Object storage delete failed",
+            ) from exc
+        return
+
+    path = resolve_local_stored_path(clean)
+    if path.exists():
+        path.unlink()
+
+
+async def build_stored_download_response(
+    relative_path: str,
+    *,
+    media_type: str | None = None,
+    filename: str | None = None,
+    cache_control: str | None = None,
+) -> Response:
+    """Serve a stored file from local disk or stream it from S3."""
+    clean = _normalize_relative_key(relative_path)
+    resolved_media_type = (
+        media_type
+        or mimetypes.guess_type(filename or clean)[0]
+        or "application/octet-stream"
+    )
+
+    if not is_s3_storage():
+        path = resolve_local_stored_path(clean)
+        if not path.exists():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found on disk")
+        headers = {"Cache-Control": cache_control} if cache_control else None
+        return FileResponse(
+            path,
+            media_type=resolved_media_type,
+            filename=filename,
+            headers=headers,
+        )
+
+    key = _s3_object_key(clean)
+    try:
+        obj = await asyncio.to_thread(_s3_get_sync, key)
+    except Exception as exc:
+        if _is_s3_not_found(exc):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found in storage") from exc
+        logger.error("S3 download failed for key=%s: %s", key, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Object storage download failed",
+        ) from exc
+
+    body = obj["Body"]
+    content_length = obj.get("ContentLength")
+    obj_content_type = media_type or obj.get("ContentType") or resolved_media_type
+
+    def _iter_s3_chunks():
+        try:
+            for chunk in body.iter_chunks(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            try:
+                body.close()
+            except Exception:
+                pass
+
+    headers: dict[str, str] = {}
+    if content_length is not None:
+        headers["Content-Length"] = str(content_length)
+    if filename:
+        safe = safe_filename(filename)
+        headers["Content-Disposition"] = f"attachment; filename=\"{safe}\"; filename*=UTF-8''{quote(filename)}"
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+
+    return StreamingResponse(
+        _iter_s3_chunks(),
+        media_type=obj_content_type,
+        headers=headers,
+    )
 
 
 def safe_filename(filename: str) -> str:

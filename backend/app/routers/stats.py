@@ -1,3 +1,4 @@
+import asyncio
 from typing import Dict
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,6 +85,19 @@ async def disconnect_online_user(request: Request):
 async def stats_websocket(websocket: WebSocket, session_id: str = "anonymous"):
     app = websocket.app
     await stats_manager.connect(session_id, websocket, app)
+
+    async def ping_loop():
+        try:
+            while True:
+                await asyncio.sleep(25)
+                await websocket.send_json({"type": "ping"})
+        except Exception:
+            try:
+                await websocket.close()
+            except Exception:
+                pass
+
+    ping_task = asyncio.create_task(ping_loop())
     try:
         while True:
             # Keep connection open
@@ -92,3 +106,9 @@ async def stats_websocket(websocket: WebSocket, session_id: str = "anonymous"):
         await stats_manager.disconnect(session_id, app)
     except Exception:
         await stats_manager.disconnect(session_id, app)
+    finally:
+        ping_task.cancel()
+        try:
+            await ping_task
+        except asyncio.CancelledError:
+            pass

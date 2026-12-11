@@ -12,6 +12,12 @@ from app.services.judge0_client import Judge0Client
 router = APIRouter()
 
 
+@router.get("/health/live")
+async def health_live() -> JSONResponse:
+    """Lightweight liveness check for load balancers (ALB/ELB target health)."""
+    return JSONResponse(status_code=200, content={"status": "ok"})
+
+
 @router.get("/health")
 async def health(request: Request) -> JSONResponse:
     db_status = await _check_database()

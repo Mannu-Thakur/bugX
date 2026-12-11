@@ -82,9 +82,12 @@ else:
         raise ValueError("Only PostgreSQL is allowed in production/development runtime.")
     raise ConnectionError("PostgreSQL database is unreachable. Failing fast.")
 
-engine_kwargs = {"pool_pre_ping": True}
+engine_kwargs: dict = {"pool_pre_ping": True}
 if "sqlite" in db_url:
     engine_kwargs["connect_args"] = {"check_same_thread": False}
+else:
+    engine_kwargs["pool_size"] = settings.DB_POOL_SIZE
+    engine_kwargs["max_overflow"] = settings.DB_MAX_OVERFLOW
 
 engine = create_async_engine(db_url, **engine_kwargs)
 AsyncSessionLocal = async_sessionmaker(

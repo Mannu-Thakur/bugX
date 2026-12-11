@@ -1,5 +1,5 @@
 from functools import lru_cache
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,13 +27,30 @@ class Settings(BaseSettings):
 
     @staticmethod
     def _fix_db_url(url: str, async_driver: bool) -> str:
-        """Render provides bare postgres:// URLs. Rewrite to the correct SQLAlchemy scheme."""
+        """Normalize scheme and RDS sslmode query parameter for asyncpg vs psycopg2."""
         if url.startswith("postgres://"):
             scheme = "postgresql+asyncpg://" if async_driver else "postgresql+psycopg2://"
-            return scheme + url[len("postgres://"):]
-        if url.startswith("postgresql://"):
+            url = scheme + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
             scheme = "postgresql+asyncpg://" if async_driver else "postgresql+psycopg2://"
-            return scheme + url[len("postgresql://"):]
+            url = scheme + url[len("postgresql://"):]
+
+        if async_driver and "sslmode=" in url:
+            parts = urlsplit(url)
+            query = parse_qsl(parts.query, keep_blank_values=True)
+            rewritten_query: list[tuple[str, str]] = []
+            has_ssl = any(k == "ssl" for k, _ in query)
+            for k, v in query:
+                if k == "sslmode":
+                    if not has_ssl:
+                        ssl_val = "disable" if v.lower() == "disable" else "require"
+                        rewritten_query.append(("ssl", ssl_val))
+                        has_ssl = True
+                else:
+                    rewritten_query.append((k, v))
+            url = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(rewritten_query), parts.fragment)
+            )
         return url
 
     @staticmethod
@@ -110,11 +127,22 @@ class Settings(BaseSettings):
     # Set to False in production for strict enforcement.
     RATE_LIMIT_FAIL_OPEN: bool = True
 
-    # ── Upload Limits ─────────────────────────────────────────────────────────
+    # ── Upload Limits & Storage ──────────────────────────────────────────────
     MAX_SOURCE_BYTES: int = 65536
     MAX_AVATAR_BYTES: int = 5 * 1024 * 1024
     MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     STORAGE_DIR: str = "storage"
+    STORAGE_BACKEND: str = "local"  # "local" or "s3"
+    S3_BUCKET: str = ""
+    AWS_REGION: str = "us-east-1"
+    S3_PUBLIC_BASE_URL: str = ""
+    S3_ENDPOINT_URL: str = ""
+    S3_PREFIX: str = ""
+
+    # ── Database Pool & Proxy ─────────────────────────────────────────────────
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 10
+    TRUST_PROXY_HEADERS: bool = False
 
     # ── Worker ────────────────────────────────────────────────────────────────
     RECLAIM_ALL_RUNNING_ON_START: bool = False
@@ -197,6 +225,11 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
+    storage_backend = settings.STORAGE_BACKEND.strip().lower()
+    if storage_backend not in {"local", "s3"}:
+        raise ValueError("STORAGE_BACKEND must be either 'local' or 's3'.")
+    if storage_backend == "s3" and not settings.S3_BUCKET.strip():
+        raise ValueError("S3_BUCKET must be configured when STORAGE_BACKEND=s3.")
     if not settings.is_development and len(settings.SECRET_KEY.strip()) < 32:
         raise ValueError("SECRET_KEY must be set to at least 32 characters in production.")
     if not settings.is_development and settings.ENABLE_MOCK_OAUTH:

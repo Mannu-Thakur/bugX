@@ -16,6 +16,8 @@ All planning documents for **bugX**.
 | [analysis/plan-readiness-review.md](./analysis/plan-readiness-review.md) | Pre-build plan review (gaps, phase readiness) |
 | [analysis/plan-fixes-applied.md](./analysis/plan-fixes-applied.md) | Fixes applied to the plan before implementation |
 | [analysis/stability-and-lint-fixes-2026-12-07.md](./analysis/stability-and-lint-fixes-2026-12-07.md) | Audit, bug fixes, lint cleanup, and test verification (`01e7c3a`) |
+| [aws-integration-guide.md](./aws-integration-guide.md) | AWS integration evaluation (EC2, ECS, S3, RDS, IAM, Lambda, VPC, CloudWatch, ELB) & safe rollout plan |
+| [bugX-AWS-Integration-Guide.pdf](./bugX-AWS-Integration-Guide.pdf) | Plain-English visual AWS architecture & integration summary (PDF) |
 
 ## UML diagrams (class & state)
 

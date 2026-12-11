@@ -1,8 +1,7 @@
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Response, status
 from pathlib import Path
 import uuid
 
-from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,7 +10,15 @@ from app.models.user import User
 from app.models.user_file import UserFile
 from app.repositories.user_repo import UserRepo
 from app.schemas.user import UserFileResponse, UserUpdate
-from app.services.upload_service import UploadedFilePayload, safe_filename, storage_root
+from app.services.upload_service import (
+    UploadedFilePayload,
+    build_stored_download_response,
+    delete_stored_object,
+    public_avatar_url,
+    put_stored_bytes,
+    resolve_local_stored_path,
+    safe_filename,
+)
 
 
 class UserService:
@@ -66,14 +73,14 @@ class UserService:
         if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
             suffix = _extension_for_content_type(upload.content_type)
 
-        public_dir = storage_root() / "public" / "avatars"
-        public_dir.mkdir(parents=True, exist_ok=True)
-
         stored_name = f"{current_user.id}{suffix}"
-        stored_path = public_dir / stored_name
-        stored_path.write_bytes(upload.data)
+        await put_stored_bytes(
+            f"public/avatars/{stored_name}",
+            upload.data,
+            content_type=upload.content_type or "image/png",
+        )
 
-        current_user.avatar_url = f"/uploads/avatars/{stored_name}"
+        current_user.avatar_url = public_avatar_url(stored_name)
         self.db.add(current_user)
         await self.db.commit()
         await self.db.refresh(current_user)
@@ -99,17 +106,19 @@ class UserService:
 
         file_id = uuid.uuid4()
         filename = safe_filename(upload.filename)
-        relative_path = Path("private") / "user_files" / str(current_user.id) / f"{file_id}-{filename}"
-        target_path = storage_root() / relative_path
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_bytes(upload.data)
+        relative_key = f"private/user_files/{current_user.id}/{file_id}-{filename}"
+        stored_key = await put_stored_bytes(
+            relative_key,
+            upload.data,
+            content_type=upload.content_type or "application/octet-stream",
+        )
 
         record = UserFile(
             id=file_id,
             user_id=current_user.id,
             subject=subject,
             original_name=filename,
-            stored_path=relative_path.as_posix(),
+            stored_path=stored_key,
             content_type=upload.content_type or "application/octet-stream",
             size_bytes=len(upload.data),
         )
@@ -120,20 +129,14 @@ class UserService:
 
     async def delete_file(self, current_user: User, file_id: uuid.UUID) -> None:
         record = await self._get_owned_file(current_user, file_id)
-        path = _resolve_stored_path(record.stored_path)
-        if path.exists():
-            path.unlink()
+        await delete_stored_object(record.stored_path)
         await self.db.delete(record)
         await self.db.commit()
 
-    async def download_file(self, current_user: User, file_id: uuid.UUID) -> FileResponse:
+    async def download_file(self, current_user: User, file_id: uuid.UUID) -> Response:
         record = await self._get_owned_file(current_user, file_id)
-        path = _resolve_stored_path(record.stored_path)
-        if not path.exists():
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found on disk")
-
-        return FileResponse(
-            path,
+        return await build_stored_download_response(
+            record.stored_path,
             media_type=record.content_type,
             filename=record.original_name,
         )
@@ -175,8 +178,4 @@ def _file_response(record: UserFile) -> UserFileResponse:
 
 
 def _resolve_stored_path(stored_path: str) -> Path:
-    root = storage_root().resolve()
-    path = (root / stored_path).resolve()
-    if root != path and root not in path.parents:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stored path")
-    return path
+    return resolve_local_stored_path(stored_path)

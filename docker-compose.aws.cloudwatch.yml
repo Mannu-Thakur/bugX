@@ -1,0 +1,63 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CloudWatch Logs overlay for docker-compose.aws.yml
+# Requires EC2 IAM Instance Profile permissions:
+#   logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents
+#
+# Usage:
+#   docker compose -f docker-compose.aws.yml -f docker-compose.aws.cloudwatch.yml up -d
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  redis:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: redis
+        awslogs-create-group: "true"
+
+  judge0-server:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: judge0-server
+        awslogs-create-group: "true"
+
+  judge0-workers:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: judge0-workers
+        awslogs-create-group: "true"
+
+  api:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: api
+        awslogs-create-group: "true"
+
+  worker:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: submission-worker
+        awslogs-create-group: "true"
+
+  import-worker:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${CW_LOG_GROUP:-/bugx/production}
+        awslogs-stream-prefix: import-worker
+        awslogs-create-group: "true"

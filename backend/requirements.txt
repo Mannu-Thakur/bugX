@@ -17,3 +17,4 @@ aiosqlite
 anyio
 pypdf
 python-multipart
+boto3

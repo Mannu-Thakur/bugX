@@ -1,0 +1,228 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# bugX — AWS EC2 Production Compose (VPC + RDS + S3 + IAM + Judge0 + ALB)
+#
+# Usage on EC2 (inside private/protected VPC subnet behind ALB):
+#   cp backend/.env.aws.example backend/.env
+#   docker compose -f docker-compose.aws.yml up -d --build
+#
+# With CloudWatch Logs enabled (requires IAM role permissions for logs:*):
+#   docker compose -f docker-compose.aws.yml -f docker-compose.aws.cloudwatch.yml up -d --build
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: bugx-aws
+
+services:
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    # Intentionally NOT published to host; reachable only inside Docker network
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ── Judge0 Sandbox (requires EC2 Linux kernel + cgroup v2) ────────────────
+
+  judge0-db:
+    image: postgres:16.2
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:-judge0_password}
+      POSTGRES_DB: judge0
+    volumes:
+      - judge0-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U judge0"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  judge0-redis:
+    image: redis:7.2.4
+    restart: unless-stopped
+    command:
+      - bash
+      - -c
+      - docker-entrypoint.sh --appendonly no --requirepass "${JUDGE0_REDIS_PASSWORD:-judge0_redis_password}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  judge0-server:
+    image: mrkushalsm/judge0:cgv2
+    restart: always
+    privileged: true
+    # Intentionally NOT published to 0.0.0.0; only api/worker containers call it
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:-judge0_password}
+      POSTGRES_DB: judge0
+      POSTGRES_HOST: judge0-db
+      REDIS_PASSWORD: ${JUDGE0_REDIS_PASSWORD:-judge0_redis_password}
+      REDIS_HOST: judge0-redis
+      ALLOW_ENABLE_NETWORK: "false"
+      ENABLE_NETWORK: "false"
+      ENABLE_WAIT_RESULT: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_TIME_LIMIT: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "true"
+      ALLOW_ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "false"
+      JAVA_TOOL_OPTIONS: "-Xmx128m"
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  judge0-workers:
+    image: mrkushalsm/judge0:cgv2
+    command: ["./scripts/workers"]
+    restart: always
+    privileged: true
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:-judge0_password}
+      POSTGRES_DB: judge0
+      POSTGRES_HOST: judge0-db
+      REDIS_PASSWORD: ${JUDGE0_REDIS_PASSWORD:-judge0_redis_password}
+      REDIS_HOST: judge0-redis
+      ENABLE_PER_PROCESS_AND_THREAD_TIME_LIMIT: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "true"
+      ALLOW_ENABLE_NETWORK: "false"
+      ENABLE_NETWORK: "false"
+      ALLOW_ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "false"
+      JAVA_TOOL_OPTIONS: "-Xmx128m"
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ── FastAPI Backend + Separate Workers (connects to RDS + S3 via IAM) ─────
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: >-
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    restart: unless-stopped
+    ports:
+      # Restrict inbound port 8000 in AWS VPC Security Group to the ALB Security Group only
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      judge0-server:
+        condition: service_started
+    env_file:
+      - ./backend/.env
+    environment:
+      ENV: production
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JUDGE0_URL: ${JUDGE0_URL:-http://judge0-server:2358}
+      USE_LOCAL_JUDGE: "false"
+      RATE_LIMIT_FAIL_OPEN: "false"
+      EMBEDDED_WORKERS: "false"
+      TRUST_PROXY_HEADERS: "true"
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-s3}
+      PYTHONUTF8: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python -m app.workers.submission_worker
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      judge0-server:
+        condition: service_started
+      judge0-workers:
+        condition: service_started
+    env_file:
+      - ./backend/.env
+    environment:
+      ENV: production
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JUDGE0_URL: ${JUDGE0_URL:-http://judge0-server:2358}
+      USE_LOCAL_JUDGE: "false"
+      RATE_LIMIT_FAIL_OPEN: "false"
+      EMBEDDED_WORKERS: "false"
+      PYTHONUTF8: "1"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  import-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python -m app.workers.import_worker
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      ENV: production
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      USE_LOCAL_JUDGE: "false"
+      RATE_LIMIT_FAIL_OPEN: "false"
+      EMBEDDED_WORKERS: "false"
+      PYTHONUTF8: "1"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  judge0-data:
+  redis-data:

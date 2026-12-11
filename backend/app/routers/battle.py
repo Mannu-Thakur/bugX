@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.core.database import get_db, AsyncSessionLocal
+from app.core.database import IS_TESTING, AsyncSessionLocal, get_db
 from app.core.deps import get_current_active_user
 from app.models.battle import Battle
 from app.models.battle_player import BattlePlayer
@@ -60,6 +60,47 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+_battle_pub_redis = None
+_battle_pub_redis_url: Optional[str] = None
+
+
+async def _broadcast_battle_event(battle_id: str, message: dict) -> None:
+  """Publish battle event via Redis Pub/Sub when listeners exist; fall back locally."""
+  global _battle_pub_redis, _battle_pub_redis_url
+  if not IS_TESTING:
+    from redis.asyncio import Redis
+    from app.core.config import get_settings
+
+    redis_url = get_settings().REDIS_URL
+    try:
+      if _battle_pub_redis is None or _battle_pub_redis_url != redis_url:
+        if _battle_pub_redis is not None:
+          try:
+            await _battle_pub_redis.aclose()
+          except Exception:
+            pass
+        _battle_pub_redis = Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+            socket_timeout=0.5,
+        )
+        _battle_pub_redis_url = redis_url
+
+      payload = {"battle_id": battle_id, **message}
+      receivers = await _battle_pub_redis.publish("battle_events", json.dumps(payload))
+      if receivers and receivers > 0:
+        return
+    except Exception:
+      if _battle_pub_redis is not None:
+        try:
+          await _battle_pub_redis.aclose()
+        except Exception:
+          pass
+        _battle_pub_redis = None
+        _battle_pub_redis_url = None
+
+  await manager.broadcast(battle_id, message)
 
 
 def _ensure_aware(dt: datetime) -> datetime:
@@ -872,7 +913,7 @@ async def websocket_endpoint(
       await db.commit()
 
   # Broadcast active state
-  await manager.broadcast(battle_id, {
+  await _broadcast_battle_event(battle_id, {
       "type": "connect_status",
       "player_index": resolved_player_index,
       "active": True,
@@ -1043,7 +1084,7 @@ async def websocket_endpoint(
             db_progress = progress_dict
             db_active_problem_index = player.active_problem_index
 
-        await manager.broadcast(battle_id, {
+        await _broadcast_battle_event(battle_id, {
             "type": "state_update",
             "player_index": p_idx,
             "score": db_score,
@@ -1093,7 +1134,7 @@ async def websocket_endpoint(
               if len(battle.players) <= 2
               else all(p.forfeited or p.solved for p in battle.players)
           )
-          await manager.broadcast(battle_id, {
+          await _broadcast_battle_event(battle_id, {
               "type": "state_update",
               "player_index": player.player_index,
               "score": player.score,
@@ -1127,7 +1168,7 @@ async def websocket_endpoint(
           db_player.is_active = False
           await db.commit()
 
-      await manager.broadcast(battle_id, {
+      await _broadcast_battle_event(battle_id, {
           "type": "connect_status",
           "player_index": resolved_player_index,
           "active": False,
@@ -1152,7 +1193,7 @@ async def websocket_endpoint(
           db_player.is_active = False
           await db.commit()
 
-      await manager.broadcast(battle_id, {
+      await _broadcast_battle_event(battle_id, {
           "type": "connect_status",
           "player_index": resolved_player_index,
           "active": False,
@@ -1164,6 +1205,18 @@ async def websocket_endpoint(
         await ping_task
       except asyncio.CancelledError:
         pass
+
+
+async def close_battle_publisher() -> None:
+  """Close the shared Redis battle-event publisher on app shutdown."""
+  global _battle_pub_redis, _battle_pub_redis_url
+  if _battle_pub_redis is not None:
+    try:
+      await _battle_pub_redis.aclose()
+    except Exception:
+      pass
+    _battle_pub_redis = None
+    _battle_pub_redis_url = None
 
 
 async def start_redis_listener(redis_url: str):

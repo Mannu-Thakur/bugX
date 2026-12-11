@@ -22,7 +22,12 @@ from app.core.exceptions import (
 )
 from app.routers.health import router as health_router
 from app.services.rate_limit_service import RateLimitService
-from app.services.upload_service import storage_root
+from app.services.upload_service import (
+    build_stored_download_response,
+    is_s3_storage,
+    safe_filename,
+    storage_root,
+)
 import app.models
 
 
@@ -95,6 +100,8 @@ def create_app() -> FastAPI:
         except asyncio.CancelledError:
             pass
 
+        from app.routers.battle import close_battle_publisher
+        await close_battle_publisher()
         await app.state.rate_limit_service.close()
 
     app = FastAPI(
@@ -104,9 +111,18 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    public_uploads = storage_root() / "public"
-    public_uploads.mkdir(parents=True, exist_ok=True)
-    app.mount("/uploads", StaticFiles(directory=public_uploads), name="uploads")
+    if is_s3_storage():
+        @app.get("/uploads/avatars/{filename}", include_in_schema=False)
+        async def serve_s3_avatar(filename: str):
+            safe = safe_filename(filename)
+            return await build_stored_download_response(
+                f"public/avatars/{safe}",
+                cache_control="public, max-age=86400",
+            )
+    else:
+        public_uploads = storage_root() / "public"
+        public_uploads.mkdir(parents=True, exist_ok=True)
+        app.mount("/uploads", StaticFiles(directory=public_uploads), name="uploads")
 
     app.add_exception_handler(AppException, app_exception_handler)
     app.add_exception_handler(HTTPException, http_exception_handler)
@@ -345,16 +361,25 @@ async def _ensure_problem_columns(conn) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    # Render's public traffic passes through Cloudflare. CF-Connecting-IP is a
-    # single address added at the edge; X-Forwarded-For can retain values sent
-    # by the caller, so neither its leftmost nor rightmost item is safe to pick
-    # without a configured trusted-proxy chain.
+    # Render's public traffic passes through Cloudflare (CF-Connecting-IP).
+    # Behind an AWS ALB/ELB (TRUST_PROXY_HEADERS=true), the load balancer appends
+    # the real TCP peer IP as the rightmost item of X-Forwarded-For.
     cloudflare_client_ip = request.headers.get("cf-connecting-ip", "").strip()
     if cloudflare_client_ip:
         try:
             return str(ipaddress.ip_address(cloudflare_client_ip))
         except ValueError:
             pass
+
+    if get_settings().TRUST_PROXY_HEADERS:
+        forwarded_for = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded_for:
+            candidates = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+            for candidate in reversed(candidates):
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    continue
 
     if request.client is None:
         return "unknown"
