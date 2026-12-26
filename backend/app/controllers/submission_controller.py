@@ -224,6 +224,12 @@ class SubmissionController:
         tcs = (await session.execute(stmt)).scalars().all()
         tc_map = {tc.id: tc for tc in tcs}
 
+        # Sort results deterministically by test case order_index
+        results = sorted(
+            results,
+            key=lambda r: tc_map[r.test_case_id].order_index if r.test_case_id in tc_map else 10**9
+        )
+
         # Identify a hidden failure for the UI without disclosing its data.
         first_failing_hidden_id = None
         for r in results:

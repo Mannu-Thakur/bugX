@@ -290,6 +290,7 @@ class ProblemController:
                 input=tc.input,
                 expected_output=tc.expected_output,
                 is_sample=tc.is_sample,
+                include_in_run=tc.include_in_run,
                 order_index=tc.order_index,
                 weight=tc.weight
             ))

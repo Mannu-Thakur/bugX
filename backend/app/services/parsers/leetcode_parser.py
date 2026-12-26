@@ -360,6 +360,7 @@ class LeetCodeParser:
                 "input": in_str,
                 "expected_output": out_val,
                 "is_sample": True,
+                "include_in_run": True,
                 "order_index": idx,
                 "weight": 1
             })
@@ -377,6 +378,7 @@ class LeetCodeParser:
                     "input": ref_case["input"],
                     "expected_output": ref_case["expected_output"],
                     "is_sample": False,
+                    "include_in_run": h_idx < 2,
                     "order_index": sample_len + h_idx,
                     "weight": 1
                 })

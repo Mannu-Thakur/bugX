@@ -749,6 +749,7 @@ class ImportOrchestrator:
                     input=tc_data["input"],
                     expected_output=tc_data["expected_output"],
                     is_sample=tc_data["is_sample"],
+                    include_in_run=tc_data.get("include_in_run", tc_data["is_sample"]),
                     order_index=tc_data["order_index"],
                     weight=tc_data["weight"]
                 ))

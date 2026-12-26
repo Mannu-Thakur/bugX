@@ -328,6 +328,7 @@ class GFGParser:
                 "input": in_str,
                 "expected_output": out_str,
                 "is_sample": True,
+                "include_in_run": True,
                 "order_index": idx,
                 "weight": 1
             })
@@ -346,6 +347,7 @@ class GFGParser:
                     "input": ref_case["input"],
                     "expected_output": ref_case["expected_output"],
                     "is_sample": False,
+                    "include_in_run": h_idx < 2,
                     "order_index": sample_len + h_idx,
                     "weight": 1
                 })

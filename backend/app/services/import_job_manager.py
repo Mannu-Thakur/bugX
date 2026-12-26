@@ -1,6 +1,7 @@
 import json
 import uuid
 import logging
+import time
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from app.core.config import get_settings
@@ -11,6 +12,30 @@ logger = logging.getLogger("import_job_manager")
 class ImportJobManager:
     _local_jobs = {}  # Fallback in-memory job status store for testing/Redis outages
     _local_queue = []  # Fallback in-memory queue
+    _redis_backoff_until = 0.0
+    _redis_unavailable_logged = False
+    _REDIS_COOLDOWN_SECONDS = 30.0
+
+    @classmethod
+    def _should_try_redis(cls) -> bool:
+        return not IS_TESTING and time.monotonic() >= cls._redis_backoff_until
+
+    @classmethod
+    def _mark_redis_failure(cls, action: str, err: Exception) -> None:
+        cls._redis_backoff_until = time.monotonic() + cls._REDIS_COOLDOWN_SECONDS
+        if not cls._redis_unavailable_logged:
+            logger.warning(
+                "Redis %s failure: %s. Using local fallback (retrying in %ds).",
+                action,
+                err,
+                int(cls._REDIS_COOLDOWN_SECONDS),
+            )
+            cls._redis_unavailable_logged = True
+
+    @classmethod
+    def _mark_redis_success(cls) -> None:
+        cls._redis_backoff_until = 0.0
+        cls._redis_unavailable_logged = False
 
     @classmethod
     def _get_redis(cls, socket_timeout: float = 0.5) -> Redis:
@@ -39,26 +64,19 @@ class ImportJobManager:
             "error": None
         }
 
-        # Track query usage in top queries sorted set
-        try:
-            redis = cls._get_redis()
-            try:
-                # Increment the search count for this query
-                from app.services.import_utils import normalize_title_aggressive
-                norm_q = normalize_title_aggressive(url_or_slug)
-                if norm_q:
-                    await redis.zincrby("metrics:top_queries", 1, norm_q)
-            finally:
-                await redis.aclose()
-        except Exception as e:
-            logger.warning(f"Failed to record top query metric: {e}")
-
         # Store initial state and queue the task
-        use_redis = not IS_TESTING
-        if use_redis:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis()
                 try:
+                    from app.services.import_utils import normalize_title_aggressive
+                    norm_q = normalize_title_aggressive(url_or_slug)
+                    if norm_q:
+                        try:
+                            await redis.zincrby("metrics:top_queries", 1, norm_q)
+                        except Exception as e:
+                            logger.warning(f"Failed to record top query metric: {e}")
+
                     await redis.set(f"import_job:{job_id}", json.dumps(job_data), ex=86400)
                     payload = json.dumps({
                         "job_id": job_id,
@@ -66,13 +84,13 @@ class ImportJobManager:
                         "user_id": user_id
                     })
                     await redis.lpush("import_queue", payload)
+                    cls._mark_redis_success()
                     logger.info(f"Enqueued job {job_id} to Redis import_queue")
                     return job_id
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis queue failure: {err}. Falling back to in-memory queue.")
-                use_redis = False
+                cls._mark_redis_failure("queue", err)
 
         # In-memory fallback
         cls._local_jobs[job_id] = job_data
@@ -90,18 +108,19 @@ class ImportJobManager:
         Dequeues an import job from the queue (blocking with timeout).
         Returns a dict: {"job_id": job_id, "url_or_slug": url_or_slug, "user_id": user_id} or None.
         """
-        if not IS_TESTING:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis(socket_timeout=timeout + 5.0)
                 try:
                     result = await redis.brpop("import_queue", timeout=timeout)
+                    cls._mark_redis_success()
                     if result:
                         _, payload_str = result
                         return json.loads(payload_str)
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis dequeue failure: {err}. Trying local fallback.")
+                cls._mark_redis_failure("dequeue", err)
 
         # Local in-memory queue fallback
         if cls._local_queue:
@@ -113,17 +132,18 @@ class ImportJobManager:
         """
         Retrieves the status of an import job.
         """
-        if not IS_TESTING:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis()
                 try:
                     data = await redis.get(f"import_job:{job_id}")
+                    cls._mark_redis_success()
                     if data:
                         return json.loads(data)
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis error getting status for job {job_id}: {err}. Trying fallback.")
+                cls._mark_redis_failure(f"get_status({job_id})", err)
 
         return cls._local_jobs.get(job_id)
 
@@ -139,16 +159,17 @@ class ImportJobManager:
         job_data["progress"] = progress
         job_data["status"] = "processing"
 
-        if not IS_TESTING:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis()
                 try:
                     await redis.set(f"import_job:{job_id}", json.dumps(job_data), ex=86400)
+                    cls._mark_redis_success()
                     return
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis error updating progress for job {job_id}: {err}. Trying fallback.")
+                cls._mark_redis_failure(f"update_progress({job_id})", err)
 
         cls._local_jobs[job_id] = job_data
 
@@ -165,16 +186,17 @@ class ImportJobManager:
         job_data["status"] = "completed"
         job_data["result"] = {"slug": result_slug, "details": details}
 
-        if not IS_TESTING:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis()
                 try:
                     await redis.set(f"import_job:{job_id}", json.dumps(job_data), ex=86400)
+                    cls._mark_redis_success()
                     return
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis error completing job {job_id}: {err}. Trying fallback.")
+                cls._mark_redis_failure(f"complete_job({job_id})", err)
 
         cls._local_jobs[job_id] = job_data
 
@@ -191,15 +213,16 @@ class ImportJobManager:
         job_data["status"] = "failed"
         job_data["error"] = error_msg
 
-        if not IS_TESTING:
+        if cls._should_try_redis():
             try:
                 redis = cls._get_redis()
                 try:
                     await redis.set(f"import_job:{job_id}", json.dumps(job_data), ex=86400)
+                    cls._mark_redis_success()
                     return
                 finally:
                     await redis.aclose()
             except (RedisError, Exception) as err:
-                logger.warning(f"Redis error failing job {job_id}: {err}. Trying fallback.")
+                cls._mark_redis_failure(f"fail_job({job_id})", err)
 
         cls._local_jobs[job_id] = job_data

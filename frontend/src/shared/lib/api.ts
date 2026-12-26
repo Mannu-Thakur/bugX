@@ -164,7 +164,7 @@ export interface ProblemDetail {
   memory_limit_kb: number;
   tags: Tag[];
   templates: { language: string; source_code?: string; template_code?: string; function_name?: string; arg_style?: string }[];
-  sample_test_cases: { id: string; input: string | null; expected_output: string | null; is_sample: boolean }[];
+  sample_test_cases: { id: string; input: string | null; expected_output: string | null; is_sample: boolean; include_in_run?: boolean }[];
   is_published: boolean;
   created_at: string;
   user_status: { solved: boolean; best_score: number | null } | null;
@@ -269,6 +269,7 @@ export interface TestCaseCreatePayload {
   input: string;
   expected_output: string;
   is_sample?: boolean;
+  include_in_run?: boolean;
   order_index: number;
   weight?: number;
 }
@@ -473,6 +474,7 @@ export async function normalizeError(response: Response): Promise<ApiError> {
 // API Call Wrapper
 interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
+  timeoutMs?: number;
 }
 
 const apiOrigin = ENV.API_URL.replace(/\/api\/v\d+\/?$/, '');
@@ -485,7 +487,7 @@ const toAssetUrl = (value?: string | null): string | null => {
 };
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { params, headers: customHeaders, ...rest } = options;
+  const { params, headers: customHeaders, timeoutMs = 25000, signal: callerSignal, ...rest } = options;
 
   let url = `${ENV.API_URL}${path}`;
   if (params) {
@@ -514,19 +516,44 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   let response: Response;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
   try {
     response = await fetch(url, {
       ...rest,
       headers,
+      signal: controller.signal,
     });
   } catch (err) {
-    const networkError: ApiError = {
-      status: 0,
-      code: 'NETWORK_ERROR',
-      message: 'Backend Core: offline? The backend server is unreachable. Please verify it is running.',
-      detail: err instanceof Error ? err.message : String(err),
-    };
+    const networkError: ApiError = timedOut
+      ? {
+          status: 0,
+          code: 'TIMEOUT',
+          message: 'Request timed out. The backend server is waking up or unreachable — please try again shortly.',
+          detail: err instanceof Error ? err.message : String(err),
+        }
+      : {
+          status: 0,
+          code: 'NETWORK_ERROR',
+          message: 'Backend Core: offline? The backend server is unreachable. Please verify it is running.',
+          detail: err instanceof Error ? err.message : String(err),
+        };
     throw networkError;
+  } finally {
+    window.clearTimeout(timeoutId);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
 
   if (!response.ok) {
@@ -719,6 +746,7 @@ export const api = {
       return request<RawUser>('/users/me/avatar', {
         method: 'POST',
         body: form,
+        timeoutMs: 60000,
       }).then(normalizeUser);
     },
 
@@ -749,6 +777,7 @@ export const api = {
         method: 'POST',
         params: { subject },
         body: form,
+        timeoutMs: 60000,
       }).then(normalizeStudyFile);
     },
 
@@ -824,6 +853,7 @@ export const api = {
       request<ProblemDetail>('/problems/import', {
         method: 'POST',
         body: JSON.stringify({ url_or_slug: urlOrSlug }),
+        timeoutMs: 60000,
       }),
   },
 

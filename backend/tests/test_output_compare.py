@@ -51,3 +51,19 @@ def test_compare_group_anagrams_order_agnostic():
     # Incorrect groups should fail
     actual_fail = '[["bat"], ["nat", "tan"], ["ate", "eat", "xyz"]]'
     assert not OutputCompareService.compare(expected, actual_fail, "group-anagrams")
+
+
+def test_compare_numeric_float_int_equivalence():
+    assert OutputCompareService.compare("2.0", "2", "median-of-two-sorted-arrays")
+    assert OutputCompareService.compare("0.0", "0", "median-of-two-sorted-arrays")
+    assert OutputCompareService.compare("2.5", "2.500000", "median-of-two-sorted-arrays")
+    assert not OutputCompareService.compare("2.5", "2", "median-of-two-sorted-arrays")
+    assert not OutputCompareService.compare("true", "1", "valid-parentheses")
+    assert not OutputCompareService.compare("false", "0", "valid-parentheses")
+
+
+def test_compare_huge_int_vs_float_does_not_overflow():
+    huge = "1" + ("0" * 400)
+    assert not OutputCompareService.compare(huge, "1.0", "some-problem")
+    assert not OutputCompareService.compare("1.0", huge, "some-problem")
+    assert OutputCompareService.compare(huge, huge, "some-problem")

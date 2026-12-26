@@ -13,7 +13,8 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.ALEMBIC_DATABASE_URL)
+# Escape '%' so URL-encoded characters in database passwords (e.g. %40) don't trigger ConfigParser interpolation errors.
+config.set_main_option("sqlalchemy.url", settings.ALEMBIC_DATABASE_URL.replace("%", "%%"))
 target_metadata = Base.metadata
 
 
@@ -31,10 +32,16 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    connect_args = {}
+    if not settings.ALEMBIC_DATABASE_URL.startswith("sqlite"):
+        # Fail fast if DB host is dead/unreachable instead of hanging container startup before uvicorn binds.
+        connect_args["connect_timeout"] = 10
+
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     with connectable.connect() as connection:

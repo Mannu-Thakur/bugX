@@ -283,10 +283,32 @@ class GoogleImporter:
             ProblemTemplate(language="cpp", template_code=data["cpp"], function_name=data["function_name"], arg_style=data["arg_style"]),
             ProblemTemplate(language="java", template_code=data["java"], function_name=data["function_name"], arg_style=data["arg_style"]),
         ]
-        test_cases = [
-            TestCase(input=tc_input, expected_output=expected, is_sample=is_sample, order_index=index, weight=1)
-            for index, (tc_input, expected, is_sample) in enumerate(data["tests"])
-        ]
+        from app.services.seed_test_cases import SEED_TEST_CASE_SUITES
+        curated_suite = SEED_TEST_CASE_SUITES.get(slug)
+        if curated_suite:
+            test_cases = [
+                TestCase(
+                    input=tc["input"],
+                    expected_output=tc["expected_output"],
+                    is_sample=tc["is_sample"],
+                    include_in_run=tc.get("include_in_run", tc["is_sample"]),
+                    order_index=index,
+                    weight=tc.get("weight", 1),
+                )
+                for index, tc in enumerate(curated_suite)
+            ]
+        else:
+            test_cases = [
+                TestCase(
+                    input=tc_input,
+                    expected_output=expected,
+                    is_sample=is_sample,
+                    include_in_run=is_sample,
+                    order_index=index,
+                    weight=1,
+                )
+                for index, (tc_input, expected, is_sample) in enumerate(data["tests"])
+            ]
 
         comp_mode = "order_agnostic" if any(kw in slug.lower() for kw in ["three-sum", "3sum", "3-sum", "two-sum", "group-anagrams"]) else "strict"
 

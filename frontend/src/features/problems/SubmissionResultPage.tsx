@@ -285,6 +285,13 @@ Error Message: ${submission.error_message || 'None'}
   /* ── Derived values ── */
   const resultRows = results || [];
   const failedResults = resultRows.filter(r => !r.passed).length;
+  const sampleResultRows = resultRows.filter(r => r.is_sample === true);
+  const hiddenResultRows = resultRows.filter(r => r.is_sample === false);
+  const passedHiddenRows = hiddenResultRows.filter(r => r.passed).length;
+  const passedSampleRows = sampleResultRows.filter(r => r.passed).length;
+  const passRatioPct = submission.total_count > 0
+    ? Math.min(100, Math.round((submission.passed_count / submission.total_count) * 100))
+    : 0;
 
   const isAccepted   = submission.status === 'ACCEPTED';
   const isSamplePassed = submission.status === 'SAMPLE_PASSED';
@@ -494,11 +501,16 @@ Error Message: ${submission.error_message || 'None'}
           </div>
           <div>
             <span className={`text-sm font-extrabold ${isAccepted ? 'text-emerald-400' : isTLE ? 'text-amber-400' : isSamplePassed ? 'text-cyan-400' : 'text-rose-400'}`}>
-              {isAccepted ? 'All Passed' : isTLE ? 'TLE' : isSamplePassed ? 'Sample OK' : 'Failed'}
+              {submission.total_count > 0
+                ? `${submission.passed_count} / ${submission.total_count}`
+                : isAccepted ? 'All Passed' : isTLE ? 'TLE' : isSamplePassed ? 'Sample OK' : 'Failed'}
             </span>
           </div>
           <div className="w-full h-[2px] rounded-full bg-white/[0.04] overflow-hidden">
-            <div className={`h-full rounded-full ${isAccepted ? 'bg-emerald-500/70 w-full' : isTLE ? 'bg-amber-500/60 w-full' : isSamplePassed ? 'bg-cyan-500/60 w-full' : 'bg-rose-500/60 w-1/2'}`} />
+            <div
+              className={`h-full rounded-full ${isAccepted ? 'bg-emerald-500/70' : isTLE ? 'bg-amber-500/60' : isSamplePassed ? 'bg-cyan-500/60' : 'bg-rose-500/60'}`}
+              style={{ width: `${submission.total_count > 0 ? passRatioPct : (isAccepted || isTLE || isSamplePassed ? 100 : 50)}%` }}
+            />
           </div>
         </div>
 
@@ -547,7 +559,11 @@ Error Message: ${submission.error_message || 'None'}
                 </div>
                 <div>
                   <p className="text-sm font-bold text-emerald-400 leading-none">All Tests Passed</p>
-                  <p className="text-[11px] text-zinc-500 mt-1">Your solution executed correctly on all evaluation cases.</p>
+                  <p className="text-[11px] text-zinc-500 mt-1">
+                    {hiddenResultRows.length > 0
+                      ? `Passed ${passedSampleRows}/${sampleResultRows.length} sample and ${passedHiddenRows}/${hiddenResultRows.length} hidden edge test cases.`
+                      : 'Your solution executed correctly on all evaluation cases.'}
+                  </p>
                 </div>
               </div>
             ) : (
@@ -562,13 +578,15 @@ Error Message: ${submission.error_message || 'None'}
                 </div>
                 <div>
                   <p className={`text-sm font-bold leading-none ${isTLE ? 'text-amber-400' : isSamplePassed ? 'text-cyan-400' : 'text-rose-400'}`}>
-                    {isTLE ? 'Time Limit Exceeded' : isSamplePassed ? 'Hidden Cases Failed' : 'Solution Failed'}
+                    {isTLE ? 'Time Limit Exceeded' : isSamplePassed ? 'Run Cases Passed' : 'Solution Failed'}
                   </p>
                   <p className="text-[11px] text-zinc-500 mt-1">
                     {isTLE
                       ? 'Exceeded the allowed time limit. Optimize your algorithm.'
                       : isSamplePassed
-                      ? 'Passed public samples but failed on hidden evaluation cases.'
+                      ? `Passed ${passedSampleRows}/${sampleResultRows.length} normal and ${passedHiddenRows}/${hiddenResultRows.length} hidden run cases. Submit to test all edge cases.`
+                      : hiddenResultRows.length > 0
+                      ? `Passed ${passedSampleRows}/${sampleResultRows.length} sample and ${passedHiddenRows}/${hiddenResultRows.length} hidden edge test cases.`
                       : 'Incorrect output or runtime error on one or more test cases.'}
                   </p>
                 </div>

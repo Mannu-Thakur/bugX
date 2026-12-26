@@ -2,7 +2,7 @@ import uuid
 import logging
 from typing import Optional
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.submission import Submission, SubmissionStatus
 from app.models.submission_result import SubmissionResult
@@ -57,7 +57,7 @@ class JudgeService:
         # Get Test Cases
         tc_stmt = select(TestCase).where(TestCase.problem_id == submission.problem_id).order_by(TestCase.order_index)
         if submission.run_samples_only:
-            tc_stmt = tc_stmt.where(TestCase.is_sample == True)
+            tc_stmt = tc_stmt.where(or_(TestCase.is_sample == True, TestCase.include_in_run == True))  # noqa: E712
 
         tc_res = await session.execute(tc_stmt)
         test_cases = list(tc_res.scalars().all())
@@ -105,24 +105,37 @@ class JudgeService:
         import asyncio
         import httpx
 
+        # Cap concurrent executions so full 15+ edge-case suites don't fork-bomb
+        # local compilers (g++/javac) or burst Judge0.
+        max_concurrency = 4 if get_settings().USE_LOCAL_JUDGE else 6
+        sem = asyncio.Semaphore(max_concurrency)
+
         # We will reuse a single AsyncClient connection pool for executing all test cases
         async with httpx.AsyncClient() as client:
             async def run_tc(tc):
-                try:
-                    res = await self.judge0_client.execute(
-                        language=submission.language,
-                        source_code=wrapped_code,
-                        stdin=tc.input,
-                        time_limit_ms=problem.time_limit_ms,
-                        memory_limit_kb=problem.memory_limit_kb,
-                        client=client
-                    )
-                    return tc, res, None
-                except Exception as exc:
-                    return tc, None, exc
+                async with sem:
+                    try:
+                        res = await self.judge0_client.execute(
+                            language=submission.language,
+                            source_code=wrapped_code,
+                            stdin=tc.input,
+                            time_limit_ms=problem.time_limit_ms,
+                            memory_limit_kb=problem.memory_limit_kb,
+                            client=client
+                        )
+                        return tc, res, None
+                    except Exception as exc:
+                        return tc, None, exc
 
             tasks = [run_tc(tc) for tc in test_cases]
             executed_results = await asyncio.gather(*tasks)
+
+        status_priority = {
+            SubmissionStatus.COMPILE_ERROR: 4,
+            SubmissionStatus.RUNTIME_ERROR: 3,
+            SubmissionStatus.TIME_LIMIT: 2,
+            SubmissionStatus.MEMORY_LIMIT: 1,
+        }
 
         # Process results
         for tc, judge_res, exc in executed_results:
@@ -139,10 +152,13 @@ class JudgeService:
 
             try:
                 rt = int(float(time_str) * 1000)
-            except ValueError:
+            except (ValueError, TypeError):
                 rt = 0
 
-            mem = int(memory_val)
+            try:
+                mem = int(memory_val)
+            except (ValueError, TypeError):
+                mem = 0
             max_runtime = max(max_runtime, rt)
             max_memory = max(max_memory, mem)
 
@@ -183,11 +199,18 @@ class JudgeService:
             else:
                 tc_status = SubmissionStatus.RUNTIME_ERROR
 
-            if tc_status and not terminal_status:
-                # Priority: Compile (6) > Runtime > TLE > MLE.
-                terminal_status = tc_status
-                # Save the first error's stderr as the submission error_message
-                if stderr.strip() and (submission.run_samples_only or tc.is_sample):
+            if tc_status:
+                # Priority: Compile > Runtime > TLE > MLE.
+                # Only expose stderr for sample cases or compile errors (never leak hidden test details).
+                can_expose_stderr = bool(
+                    stderr.strip() and (tc.is_sample or tc_status == SubmissionStatus.COMPILE_ERROR)
+                )
+                current_prio = status_priority.get(terminal_status, 0) if terminal_status else 0
+                new_prio = status_priority.get(tc_status, 0)
+                if not terminal_status or new_prio > current_prio:
+                    terminal_status = tc_status
+                    submission.error_message = stderr.strip()[:4000] if can_expose_stderr else None
+                elif tc_status == terminal_status and can_expose_stderr and not submission.error_message:
                     submission.error_message = stderr.strip()[:4000]
 
             if is_passed:

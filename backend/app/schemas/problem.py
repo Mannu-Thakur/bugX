@@ -46,6 +46,7 @@ class TestCaseCreate(BaseModel):
     input: str
     expected_output: str
     is_sample: bool = False
+    include_in_run: bool = False
     order_index: int = Field(..., ge=0)
     weight: int = Field(1, ge=1)
 
@@ -53,6 +54,7 @@ class TestCaseCreate(BaseModel):
 class TestCaseResponse(BaseModel):
     id: uuid.UUID
     is_sample: bool
+    include_in_run: bool = False
     order_index: int
     weight: int
     # Input/expected only exposed on sample cases (enforced in controller)

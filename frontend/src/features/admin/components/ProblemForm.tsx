@@ -23,6 +23,7 @@ interface TestCaseState {
   input: string;
   expected_output: string;
   is_sample: boolean;
+  include_in_run: boolean;
   order_index: number;
   weight: number;
 }
@@ -139,10 +140,11 @@ export const ProblemForm: React.FC<ProblemFormProps> = ({ mode, initialData, onS
 
   // ── Test cases state (create only) ──
   const [testCases, setTestCases] = useState<TestCaseState[]>([
-    { input: '', expected_output: '', is_sample: true, order_index: 0, weight: 1 },
-    { input: '', expected_output: '', is_sample: false, order_index: 1, weight: 1 },
-    { input: '', expected_output: '', is_sample: false, order_index: 2, weight: 1 },
-    { input: '', expected_output: '', is_sample: false, order_index: 3, weight: 1 },
+    { input: '', expected_output: '', is_sample: true, include_in_run: true, order_index: 0, weight: 1 },
+    { input: '', expected_output: '', is_sample: true, include_in_run: true, order_index: 1, weight: 1 },
+    { input: '', expected_output: '', is_sample: false, include_in_run: true, order_index: 2, weight: 1 },
+    { input: '', expected_output: '', is_sample: false, include_in_run: true, order_index: 3, weight: 1 },
+    { input: '', expected_output: '', is_sample: false, include_in_run: false, order_index: 4, weight: 1 },
   ]);
 
   // ── UI state ──
@@ -214,7 +216,7 @@ export const ProblemForm: React.FC<ProblemFormProps> = ({ mode, initialData, onS
     const maxIdx = testCases.length > 0 ? Math.max(...testCases.map((tc) => tc.order_index)) + 1 : 0;
     setTestCases((prev) => [
       ...prev,
-      { input: '', expected_output: '', is_sample: false, order_index: maxIdx, weight: 1 },
+      { input: '', expected_output: '', is_sample: false, include_in_run: false, order_index: maxIdx, weight: 1 },
     ]);
   }, [testCases]);
 
@@ -223,7 +225,16 @@ export const ProblemForm: React.FC<ProblemFormProps> = ({ mode, initialData, onS
   }, []);
 
   const updateTestCase = useCallback((index: number, field: keyof TestCaseState, value: string | number | boolean) => {
-    setTestCases((prev) => prev.map((tc, i) => (i === index ? { ...tc, [field]: value } : tc)));
+    setTestCases((prev) =>
+      prev.map((tc, i) => {
+        if (i !== index) return tc;
+        if (field === 'is_sample') {
+          const isSample = Boolean(value);
+          return { ...tc, is_sample: isSample, include_in_run: isSample };
+        }
+        return { ...tc, [field]: value };
+      })
+    );
   }, []);
 
   // ── Submit handler ──
@@ -260,6 +271,7 @@ export const ProblemForm: React.FC<ProblemFormProps> = ({ mode, initialData, onS
           input: tc.input,
           expected_output: tc.expected_output,
           is_sample: tc.is_sample,
+          include_in_run: tc.is_sample ? true : tc.include_in_run,
           order_index: tc.order_index,
           weight: tc.weight,
         })),
@@ -562,8 +574,21 @@ export const ProblemForm: React.FC<ProblemFormProps> = ({ mode, initialData, onS
                       <Badge variant={tc.is_sample ? 'success' : 'default'} className="text-[10px] py-0">
                         {tc.is_sample ? 'Sample' : 'Hidden'}
                       </Badge>
+                      {!tc.is_sample && tc.include_in_run && (
+                        <Badge variant="info" className="text-[10px] py-0">Run</Badge>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {!tc.is_sample && (
+                        <button
+                          type="button"
+                          onClick={() => updateTestCase(idx, 'include_in_run', !tc.include_in_run)}
+                          className="px-1.5 py-0.5 text-[10px] font-semibold text-gray-400 hover:text-blue-400 hover:bg-blue-500/10 rounded transition-colors border border-dark-border/60"
+                          title="Include this hidden case during Run"
+                        >
+                          {tc.include_in_run ? 'In Run' : 'Submit Only'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => updateTestCase(idx, 'is_sample', !tc.is_sample)}

@@ -188,7 +188,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        origins = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        origins = [
+            o.strip().rstrip("/")
+            for o in self.CORS_ORIGINS.split(",")
+            if o.strip().rstrip("/")
+        ]
         # Dynamically add LAN origins when LAN_HOST is configured so that
         # browsers on the college Wi-Fi are not rejected by CORS.
         if self.LAN_HOST:
@@ -210,7 +214,7 @@ class Settings(BaseSettings):
         Used by OAuth callbacks to redirect to the correct origin."""
         if self.LAN_HOST:
             return f"http://{self.LAN_HOST}:5174"
-        return self.FRONTEND_URL
+        return self.FRONTEND_URL.rstrip("/")
 
     @property
     def effective_backend_url(self) -> str:
@@ -219,7 +223,7 @@ class Settings(BaseSettings):
         Used to build OAuth redirect URIs."""
         if self.LAN_HOST:
             return f"http://{self.LAN_HOST}:8000"
-        return self.BACKEND_URL
+        return self.BACKEND_URL.rstrip("/")
 
 
 @lru_cache

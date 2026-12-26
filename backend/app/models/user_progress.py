@@ -14,7 +14,7 @@ class UserProblemProgress(Base):
     solved = Column(Boolean, default=False, nullable=False)
     solved_at = Column(DateTime(timezone=True), nullable=True)
     attempt_count = Column(Integer, default=0, nullable=False)
-    best_submission_id = Column(UUID(as_uuid=True), ForeignKey("submissions.id", ondelete="SET NULL"), nullable=True)
+    best_submission_id = Column(UUID(as_uuid=True), ForeignKey("submissions.id", ondelete="SET NULL"), nullable=True, index=True)
     best_score = Column(Integer, default=0, nullable=False)
     last_attempted_at = Column(DateTime(timezone=True), nullable=True)
 

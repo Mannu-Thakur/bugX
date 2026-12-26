@@ -1,5 +1,6 @@
 """OAuth social login routes — authorize redirect + callback handler."""
 
+import logging
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -11,6 +12,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.services.oauth_service import get_authorize_url, handle_oauth_callback
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 settings = get_settings()
 
@@ -61,6 +63,7 @@ async def oauth_callback(
             url=f"{frontend_url}/auth/callback?error={quote(detail)}"
         )
     except Exception:
+        logger.exception("Unexpected OAuth callback error for provider=%s", provider)
         return RedirectResponse(
             url=f"{frontend_url}/auth/callback?error={quote('An unexpected error occurred. Please try again.')}"
         )

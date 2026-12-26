@@ -82,12 +82,29 @@ else:
         raise ValueError("Only PostgreSQL is allowed in production/development runtime.")
     raise ConnectionError("PostgreSQL database is unreachable. Failing fast.")
 
+def _build_async_connect_args(url: str) -> dict:
+    """Build asyncpg connect_args, disabling prepared-statement caches on transaction poolers (:6543)."""
+    args: dict = {"timeout": 10}
+    try:
+        parsed_db_url = make_url(url)
+        if parsed_db_url.port == 6543:
+            # Transaction poolers (e.g. Supabase Supavisor :6543) do not support prepared statements.
+            # Both asyncpg's statement_cache_size and SQLAlchemy's prepared_statement_cache_size must be 0.
+            args["statement_cache_size"] = 0
+            args["prepared_statement_cache_size"] = 0
+            args["prepared_statement_name_func"] = lambda: ""
+    except Exception:
+        pass
+    return args
+
+
 engine_kwargs: dict = {"pool_pre_ping": True}
 if "sqlite" in db_url:
     engine_kwargs["connect_args"] = {"check_same_thread": False}
 else:
     engine_kwargs["pool_size"] = settings.DB_POOL_SIZE
     engine_kwargs["max_overflow"] = settings.DB_MAX_OVERFLOW
+    engine_kwargs["connect_args"] = _build_async_connect_args(db_url)
 
 engine = create_async_engine(db_url, **engine_kwargs)
 AsyncSessionLocal = async_sessionmaker(

@@ -47,6 +47,21 @@ class OutputCompareService:
 
     @staticmethod
     def _compare_deep(expected, actual, tolerance=1e-5) -> bool:
+        # Treat JSON numbers equivalently across languages (e.g. JS `2` vs Python `2.0`),
+        # while keeping booleans strictly distinct from ints/floats.
+        if (
+            isinstance(expected, (int, float))
+            and not isinstance(expected, bool)
+            and isinstance(actual, (int, float))
+            and not isinstance(actual, bool)
+        ):
+            if isinstance(expected, int) and isinstance(actual, int):
+                return expected == actual
+            try:
+                return math.isclose(float(expected), float(actual), rel_tol=tolerance, abs_tol=tolerance)
+            except OverflowError:
+                return False
+
         if type(expected) != type(actual):
             if isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
                 pass

@@ -48,14 +48,15 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
     ...testCases.map((tc, idx) => ({ ...tc, label: `Case ${idx + 1}` })),
   ];
 
-  // Group results into sample and hidden
-  const sampleResults = results?.filter(r =>
-    testCases.some(tc => tc.id === r.test_case_id)
-  ) || [];
+  // Group results into sample and hidden (prefer authoritative backend is_sample flag)
+  const isSampleResult = (r: SubmissionResultResponse) =>
+    typeof r.is_sample === 'boolean'
+      ? r.is_sample
+      : testCases.some(tc => tc.id === r.test_case_id);
 
-  const hiddenResults = results?.filter(r =>
-    !testCases.some(tc => tc.id === r.test_case_id)
-  ) || [];
+  const sampleResults = results?.filter(isSampleResult) || [];
+
+  const hiddenResults = results?.filter(r => !isSampleResult(r)) || [];
 
   const getStatusColor = (status?: string) => {
     switch (status) {
@@ -69,6 +70,8 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
         return 'text-gray-400 animate-pulse';
       case 'COMPILE_ERROR':
       case 'RUNTIME_ERROR':
+      case 'TIME_LIMIT':
+      case 'MEMORY_LIMIT':
         return 'text-amber-500/70';
       default:
         return 'text-gray-400';
@@ -87,6 +90,8 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
         return 'bg-white/[0.03] border-white/[0.06]';
       case 'COMPILE_ERROR':
       case 'RUNTIME_ERROR':
+      case 'TIME_LIMIT':
+      case 'MEMORY_LIMIT':
         return 'bg-amber-500/5 border-amber-500/15';
       default:
         return 'bg-dark-hover border-dark-border';
@@ -205,7 +210,7 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
             {displayCases[selectedCaseIdx] && (() => {
               const selectedCase = displayCases[selectedCaseIdx];
               const res = results?.find(r => r.test_case_id === selectedCase.id);
-              const inputLines = (selectedCase.input || res?.test_case_input || '').split('\n').filter(line => line.trim() !== '');
+              const inputLines = (selectedCase.input ?? res?.test_case_input ?? '').split('\n').filter(line => line.trim() !== '');
 
               return (
                 <div className="space-y-4 font-mono text-xs">
@@ -230,7 +235,7 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
                     <div className="space-y-1.5">
                       <div className="text-[12px] text-dark-text/50 font-sans font-medium select-none">Expected Output =</div>
                       <pre className="bg-[#252526] border-none px-3 py-1.5 rounded-lg text-dark-text font-mono text-xs overflow-auto max-h-24 w-full">
-                        {selectedCase.expected_output || res?.expected_output || '(hidden)'}
+                        {selectedCase.expected_output ?? res?.expected_output ?? '(hidden)'}
                       </pre>
                     </div>
 
@@ -295,7 +300,7 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
                     </span>
                   </div>
 
-                  {submission.status !== 'COMPILE_ERROR' && submission.status !== 'RUNTIME_ERROR' && (
+                  {submission.status !== 'COMPILE_ERROR' && submission.total_count > 0 && (
                     <div className="flex gap-4">
                       <div className="text-left font-mono">
                         <span className="block text-[10px] text-gray-550 uppercase font-sans font-bold select-none">Passed Cases</span>
@@ -320,6 +325,11 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
                       <span className="text-[10px] text-gray-500 uppercase font-sans font-bold flex items-center gap-1.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
                         Test Results
+                        {hiddenResults.length > 0 && (
+                          <span className="text-[9px] font-mono normal-case font-semibold text-gray-400">
+                            ({sampleResults.length} normal · {hiddenResults.length} hidden)
+                          </span>
+                        )}
                       </span>
                       <div className="flex items-center gap-2 text-[10px] font-mono select-none">
                         <span className="flex items-center gap-1 text-emerald-400">
@@ -335,11 +345,12 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {results.map((r, idx) => {
-                        const isSample = testCases.some(tc => tc.id === r.test_case_id);
+                        const isSample = isSampleResult(r);
                         const canOpenDetails = isSample;
                         const hiddenIndex = hiddenResults.findIndex(hr => hr.id === r.id);
+                        const sampleIndex = sampleResults.findIndex(sr => sr.id === r.id);
                         const caseLabel = isSample
-                          ? `Sample ${testCases.findIndex(tc => tc.id === r.test_case_id) + 1}`
+                          ? `Sample ${sampleIndex + 1}`
                           : `Hidden ${hiddenIndex + 1}`;
                         return (
                           <button
@@ -421,8 +432,6 @@ export const TestCasePanel: React.FC<TestCasePanelProps> = ({
                       {hiddenResults.map((r, idx) => (
                         <div
                           key={r.id}
-                          onClick={() => {
-                          }}
                           className={cn(
                             "flex items-center justify-between p-3 bg-white/[0.015] rounded-xl text-xs border-none",
                             r.is_first_failing_hidden && !r.passed ? "bg-rose-950/10 text-rose-300" : ""

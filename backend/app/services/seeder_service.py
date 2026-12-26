@@ -599,6 +599,76 @@ BASE_SEED_PROBLEMS = [
     }
 ]
 
+async def sync_seed_test_cases(session: AsyncSession) -> None:
+    """Idempotently upgrade seeded/curated problems to their curated 2+15 test suites.
+
+    Updates existing test_cases rows in place by order_index so foreign keys from
+    historical submission_results are preserved intact.
+    """
+    from sqlalchemy.orm import selectinload
+    from app.services.seed_test_cases import SEED_TEST_CASE_SUITES
+
+    slugs = list(SEED_TEST_CASE_SUITES.keys())
+    stmt = (
+        select(Problem)
+        .where(Problem.slug.in_(slugs))
+        .options(selectinload(Problem.test_cases))
+        .execution_options(populate_existing=True)
+    )
+    res = await session.execute(stmt)
+    problems = res.scalars().all()
+
+    updated_problems = 0
+    for problem in problems:
+        desired = SEED_TEST_CASE_SUITES.get(problem.slug)
+        if not desired:
+            continue
+
+        existing_by_idx = {tc.order_index: tc for tc in problem.test_cases}
+        changed = False
+        for idx, tc_data in enumerate(desired):
+            existing = existing_by_idx.get(idx)
+            desired_input = tc_data["input"]
+            desired_output = tc_data["expected_output"]
+            desired_sample = tc_data["is_sample"]
+            desired_run = tc_data["include_in_run"]
+            desired_weight = tc_data.get("weight", 1)
+
+            if existing is None:
+                new_tc = TestCase(
+                    problem_id=problem.id,
+                    input=desired_input,
+                    expected_output=desired_output,
+                    is_sample=desired_sample,
+                    include_in_run=desired_run,
+                    order_index=idx,
+                    weight=desired_weight,
+                )
+                problem.test_cases.append(new_tc)
+                changed = True
+            else:
+                if (
+                    existing.input != desired_input
+                    or existing.expected_output != desired_output
+                    or existing.is_sample != desired_sample
+                    or existing.include_in_run != desired_run
+                    or existing.weight != desired_weight
+                ):
+                    existing.input = desired_input
+                    existing.expected_output = desired_output
+                    existing.is_sample = desired_sample
+                    existing.include_in_run = desired_run
+                    existing.weight = desired_weight
+                    changed = True
+
+        if changed:
+            updated_problems += 1
+
+    if updated_problems > 0:
+        await session.flush()
+        print(f"Synced curated test suites for {updated_problems} problem(s).")
+
+
 async def seed_problems(session: AsyncSession) -> None:
     from app.services.code_wrapper_service import CodeWrapperService
     from app.models.company import Company
@@ -708,6 +778,7 @@ async def seed_problems(session: AsyncSession) -> None:
     res = await session.execute(stmt)
     count = res.scalar() or 0
     if count > 0:
+        await sync_seed_test_cases(session)
         return
         
     print(f"Database contains 0 problems. Auto-seeding {len(BASE_SEED_PROBLEMS)} base problems...")
@@ -761,15 +832,18 @@ async def seed_problems(session: AsyncSession) -> None:
                 arg_style=ArgStyleEnum(arg_style)
             ))
             
-        # Create test cases
+        # Create test cases (prefer curated 2+15 edge-case suite)
+        from app.services.seed_test_cases import SEED_TEST_CASE_SUITES
+        tc_source = SEED_TEST_CASE_SUITES.get(p_data["slug"], p_data["test_cases"])
         testcase_objs = []
-        for tc_idx, tc_data in enumerate(p_data["test_cases"]):
+        for tc_idx, tc_data in enumerate(tc_source):
             testcase_objs.append(TestCase(
                 input=tc_data["input"],
                 expected_output=tc_data["expected_output"],
                 is_sample=tc_data["is_sample"],
+                include_in_run=tc_data.get("include_in_run", tc_data["is_sample"]),
                 order_index=tc_idx,
-                weight=1
+                weight=tc_data.get("weight", 1)
             ))
             
         # Create problem

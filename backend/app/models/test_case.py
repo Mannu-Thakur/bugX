@@ -13,6 +13,7 @@ class TestCase(Base):
     input = Column(Text, nullable=False)
     expected_output = Column(Text, nullable=False)
     is_sample = Column(Boolean, nullable=False, default=False)
+    include_in_run = Column(Boolean, nullable=False, default=False, server_default="false")
     order_index = Column(Integer, nullable=False)
     weight = Column(Integer, nullable=False, default=1)
 

@@ -16,7 +16,7 @@ class Battle(Base):
     problem_source = Column(String(20), nullable=False, default="catalog")
     selected_slug = Column(String(100), nullable=True)
     custom_problem = Column(Text, nullable=True)
-    problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="SET NULL"), nullable=True)
+    problem_id = Column(UUID(as_uuid=True), ForeignKey("problems.id", ondelete="SET NULL"), nullable=True, index=True)
     selected_slugs = Column(Text, nullable=True)
     custom_problems = Column(Text, nullable=True)
     problem_ids = Column(Text, nullable=True)

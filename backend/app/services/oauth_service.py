@@ -272,7 +272,13 @@ async def handle_oauth_callback(
     4. Find existing user or create new one (auto-link by email)
     5. Generate and return JWT
     """
-    # 1. Verify CSRF state
+    # 1. Validate provider and verify CSRF state
+    if provider not in PROVIDERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported OAuth provider: {provider}. Supported: {', '.join(PROVIDERS.keys())}",
+        )
+
     state_valid, remember = verify_state(state)
     if not state_valid:
         raise HTTPException(
@@ -351,6 +357,12 @@ async def handle_oauth_callback(
         db.add(new_stats)
         await db.commit()
         await db.refresh(user)
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated.",
+        )
 
     # 6. Generate JWT with remember-me aware expiry
     if remember:

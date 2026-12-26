@@ -22,14 +22,14 @@ problem_tags = Table(
     "problem_tags",
     Base.metadata,
     Column("problem_id", UUID(as_uuid=True), ForeignKey("problems.id"), primary_key=True),
-    Column("tag_id", UUID(as_uuid=True), ForeignKey("tags.id"), primary_key=True),
+    Column("tag_id", UUID(as_uuid=True), ForeignKey("tags.id"), primary_key=True, index=True),
 )
 
 user_problems = Table(
     "user_problems",
     Base.metadata,
     Column("user_id", UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("problem_id", UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True),
+    Column("problem_id", UUID(as_uuid=True), ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True, index=True),
 )
 
 problem_companies = Table(

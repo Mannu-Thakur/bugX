@@ -49,6 +49,7 @@ def create_app() -> FastAPI:
                 await _ensure_user_profile_columns(conn)
                 await _ensure_battle_columns(conn)
                 await _ensure_problem_columns(conn)
+                await _ensure_test_case_columns(conn)
 
             # Seed base problems and default admin (if configured)
             async with AsyncSessionLocal() as session:
@@ -266,27 +267,32 @@ async def _ensure_user_profile_columns(conn) -> None:
         "location": "VARCHAR(255)",
     }
 
-    def existing_columns(sync_conn) -> set[str]:
+    def existing_user_columns(sync_conn) -> tuple[dict[str, dict], str]:
         try:
-            return {column["name"] for column in inspect(sync_conn).get_columns("users")}
+            cols = {column["name"]: column for column in inspect(sync_conn).get_columns("users")}
+            return cols, sync_conn.dialect.name
         except Exception:
             # Table doesn't exist yet; create_all will handle it
-            return set()
+            return {}, sync_conn.dialect.name
 
-    existing = await conn.run_sync(existing_columns)
+    existing, dialect_name = await conn.run_sync(existing_user_columns)
     for column_name, column_type in required_columns.items():
-        if column_name not in existing:
+        if existing and column_name not in existing:
             try:
-                await conn.execute(text(f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"))
+                async with conn.begin_nested():
+                    await conn.execute(text(f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"))
             except Exception:
                 # Column may have been added by a concurrent worker; safe to ignore
                 pass
 
-    # Ensure password_hash is nullable (for existing databases)
-    try:
-        await conn.execute(text("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"))
-    except Exception:
-        pass
+    # Ensure password_hash is nullable on PostgreSQL without aborting the outer transaction on errors
+    pw_col = existing.get("password_hash")
+    if dialect_name == "postgresql" and pw_col is not None and not pw_col.get("nullable", True):
+        try:
+            async with conn.begin_nested():
+                await conn.execute(text("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"))
+        except Exception:
+            pass
 
 
 async def _ensure_battle_columns(conn) -> None:
@@ -300,7 +306,8 @@ async def _ensure_battle_columns(conn) -> None:
     battle_existing = await conn.run_sync(existing_battle_cols)
     if "problem_id" not in battle_existing and battle_existing:
         try:
-            await conn.execute(text("ALTER TABLE battles ADD COLUMN problem_id UUID"))
+            async with conn.begin_nested():
+                await conn.execute(text("ALTER TABLE battles ADD COLUMN problem_id UUID"))
         except Exception:
             pass
 
@@ -313,9 +320,10 @@ async def _ensure_battle_columns(conn) -> None:
     battle_player_existing = await conn.run_sync(existing_battle_player_cols)
     if "forfeited" not in battle_player_existing and battle_player_existing:
         try:
-            await conn.execute(
-                text("ALTER TABLE battle_players ADD COLUMN forfeited BOOLEAN NOT NULL DEFAULT FALSE")
-            )
+            async with conn.begin_nested():
+                await conn.execute(
+                    text("ALTER TABLE battle_players ADD COLUMN forfeited BOOLEAN NOT NULL DEFAULT FALSE")
+                )
         except Exception:
             pass
 
@@ -329,7 +337,8 @@ async def _ensure_battle_columns(conn) -> None:
     sub_existing = await conn.run_sync(existing_submission_cols)
     if "battle_id" not in sub_existing and sub_existing:
         try:
-            await conn.execute(text("ALTER TABLE submissions ADD COLUMN battle_id UUID"))
+            async with conn.begin_nested():
+                await conn.execute(text("ALTER TABLE submissions ADD COLUMN battle_id UUID"))
         except Exception:
             pass
 
@@ -346,18 +355,43 @@ async def _ensure_problem_columns(conn) -> None:
     if existing:
         if "comparison_mode" not in existing:
             try:
-                await conn.execute(text("ALTER TABLE problems ADD COLUMN comparison_mode VARCHAR(50) DEFAULT 'strict' NOT NULL"))
+                async with conn.begin_nested():
+                    await conn.execute(text("ALTER TABLE problems ADD COLUMN comparison_mode VARCHAR(50) DEFAULT 'strict' NOT NULL"))
             except Exception:
                 pass
         if "hints" not in existing:
             try:
-                await conn.execute(text("ALTER TABLE problems ADD COLUMN hints TEXT"))
+                async with conn.begin_nested():
+                    await conn.execute(text("ALTER TABLE problems ADD COLUMN hints TEXT"))
             except Exception:
                 pass
 
     # Ensure user_files table exists
     from app.models.user_file import UserFile
-    await conn.run_sync(lambda sync_conn: UserFile.__table__.create(sync_conn, checkfirst=True))
+    try:
+        async with conn.begin_nested():
+            await conn.run_sync(lambda sync_conn: UserFile.__table__.create(sync_conn, checkfirst=True))
+    except Exception:
+        pass
+
+
+async def _ensure_test_case_columns(conn) -> None:
+    """Auto-add include_in_run column to test_cases table if missing."""
+    def existing_cols(sync_conn) -> set[str]:
+        try:
+            return {column["name"] for column in inspect(sync_conn).get_columns("test_cases")}
+        except Exception:
+            return set()
+
+    existing = await conn.run_sync(existing_cols)
+    if existing and "include_in_run" not in existing:
+        try:
+            async with conn.begin_nested():
+                await conn.execute(
+                    text("ALTER TABLE test_cases ADD COLUMN include_in_run BOOLEAN NOT NULL DEFAULT FALSE")
+                )
+        except Exception:
+            pass
 
 
 def _client_ip(request: Request) -> str:
