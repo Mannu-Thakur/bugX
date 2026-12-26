@@ -116,3 +116,22 @@ def test_resolve_java_tool_prefers_java_home_and_skips_javapath(tmp_path, monkey
     monkeypatch.setattr(shutil, "which", lambda _name: r"C:\Program Files\Common Files\Oracle\Java\javapath\javac.exe")
     resolved = _resolve_java_tool("javac")
     assert resolved  # Should resolve to a concrete JDK or fallback cleanly without crashing
+
+
+def test_local_executor_scrubs_secrets_and_truncates_output(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "super-secret-value-should-not-leak")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db/prod")
+    code = (
+        "import os\n"
+        "print(os.environ.get('SECRET_KEY', 'MISSING'), os.environ.get('DATABASE_URL', 'MISSING'))\n"
+    )
+    res = asyncio.run(LocalExecutor.execute("python", code, "", 5000, 262144))
+    assert res["status"]["id"] == 3
+    assert "super-secret-value-should-not-leak" not in res["stdout"]
+    assert "postgresql://user:secret@db/prod" not in res["stdout"]
+    assert res["stdout"].strip() == "MISSING MISSING"
+
+    big_code = "print('A' * 300000)"
+    res_big = asyncio.run(LocalExecutor.execute("python", big_code, "", 5000, 262144))
+    assert res_big["status"]["id"] == 3
+    assert "[output truncated]" in res_big["stdout"]

@@ -26,7 +26,7 @@ async def health(request: Request) -> JSONResponse:
 
     settings = get_settings()
     dependencies_ok = db_status == "ok" and redis_status == "ok"
-    if not settings.is_development:
+    if not settings.is_development and not settings.effective_use_local_judge and settings.has_external_judge0:
         dependencies_ok = dependencies_ok and judge0_status == "ok"
 
     return JSONResponse(status_code=200 if dependencies_ok else 503, content={
@@ -60,11 +60,11 @@ async def _check_redis(request: Request) -> str:
 
 async def _check_judge0() -> str:
     settings = get_settings()
-    if settings.USE_LOCAL_JUDGE:
+    if settings.effective_use_local_judge:
         return "ok (local)"
 
-    if not settings.JUDGE0_URL:
-        return "skipped"
+    if not settings.has_external_judge0:
+        return "unconfigured"
 
     client = Judge0Client(settings.JUDGE0_URL)
     try:

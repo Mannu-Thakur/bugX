@@ -1,8 +1,13 @@
+import logging
 from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+_DEFAULT_ALEMBIC_URL = "postgresql+psycopg2://bugx:bugx@localhost:5432/bugx"
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class Settings(BaseSettings):
@@ -27,13 +32,18 @@ class Settings(BaseSettings):
 
     @staticmethod
     def _fix_db_url(url: str, async_driver: bool) -> str:
-        """Normalize scheme and RDS sslmode query parameter for asyncpg vs psycopg2."""
+        """Normalize scheme and RDS/Supabase SSL query parameter for asyncpg vs psycopg2."""
+        url = (url or "").strip().strip('"\'')
         if url.startswith("postgres://"):
             scheme = "postgresql+asyncpg://" if async_driver else "postgresql+psycopg2://"
             url = scheme + url[len("postgres://"):]
         elif url.startswith("postgresql://"):
             scheme = "postgresql+asyncpg://" if async_driver else "postgresql+psycopg2://"
             url = scheme + url[len("postgresql://"):]
+        elif async_driver and url.startswith("postgresql+psycopg2://"):
+            url = "postgresql+asyncpg://" + url[len("postgresql+psycopg2://"):]
+        elif not async_driver and url.startswith("postgresql+asyncpg://"):
+            url = "postgresql+psycopg2://" + url[len("postgresql+asyncpg://"):]
 
         if async_driver and "sslmode=" in url:
             parts = urlsplit(url)
@@ -46,6 +56,22 @@ class Settings(BaseSettings):
                         ssl_val = "disable" if v.lower() == "disable" else "require"
                         rewritten_query.append(("ssl", ssl_val))
                         has_ssl = True
+                else:
+                    rewritten_query.append((k, v))
+            url = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(rewritten_query), parts.fragment)
+            )
+        elif not async_driver and "ssl=" in url:
+            parts = urlsplit(url)
+            query = parse_qsl(parts.query, keep_blank_values=True)
+            rewritten_query = []
+            has_sslmode = any(k == "sslmode" for k, _ in query)
+            for k, v in query:
+                if k == "ssl":
+                    if not has_sslmode:
+                        sslmode_val = "disable" if v.lower() in {"disable", "false", "0"} else "require"
+                        rewritten_query.append(("sslmode", sslmode_val))
+                        has_sslmode = True
                 else:
                     rewritten_query.append((k, v))
             url = urlunsplit(
@@ -73,7 +99,16 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def fix_database_urls(self) -> "Settings":
         self.DATABASE_URL = self._fix_db_url(self.DATABASE_URL, async_driver=True)
-        self.ALEMBIC_DATABASE_URL = self._fix_db_url(self.ALEMBIC_DATABASE_URL, async_driver=False)
+        raw_alembic = (self.ALEMBIC_DATABASE_URL or "").strip().strip('"\'')
+        normalized_alembic = self._fix_db_url(raw_alembic, async_driver=False) if raw_alembic else ""
+        if (
+            (not normalized_alembic or normalized_alembic == _DEFAULT_ALEMBIC_URL)
+            and self.DATABASE_URL.startswith("postgresql")
+        ):
+            db_host = urlparse(self.DATABASE_URL).hostname
+            if db_host and db_host not in _LOCAL_HOSTS:
+                normalized_alembic = self._fix_db_url(self.DATABASE_URL, async_driver=False)
+        self.ALEMBIC_DATABASE_URL = normalized_alembic or _DEFAULT_ALEMBIC_URL
         self.REDIS_URL = self._fix_redis_url(self.REDIS_URL)
         return self
 
@@ -83,6 +118,9 @@ class Settings(BaseSettings):
     # ── Code Execution ────────────────────────────────────────────────────────
     JUDGE0_URL: str = "http://localhost:2358"
     USE_LOCAL_JUDGE: bool = True
+    # Explicit opt-in for running the hardened local executor outside development
+    # when no external Judge0 server is provisioned (not a kernel/VM sandbox).
+    ALLOW_LOCAL_JUDGE_IN_PRODUCTION: bool = False
 
     # ── API ───────────────────────────────────────────────────────────────────
     CORS_ORIGINS: str = (
@@ -226,6 +264,20 @@ class Settings(BaseSettings):
         return self.BACKEND_URL.rstrip("/")
 
 
+    @property
+    def has_external_judge0(self) -> bool:
+        """True when JUDGE0_URL points to a non-localhost host."""
+        judge_host = urlparse((self.JUDGE0_URL or "").strip()).hostname
+        return bool(judge_host and judge_host not in _LOCAL_HOSTS)
+
+    @property
+    def effective_use_local_judge(self) -> bool:
+        """True when code execution should use the local subprocess executor."""
+        if self.is_development:
+            return self.USE_LOCAL_JUDGE
+        return self.USE_LOCAL_JUDGE and self.ALLOW_LOCAL_JUDGE_IN_PRODUCTION
+
+
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
@@ -238,10 +290,14 @@ def get_settings() -> Settings:
         raise ValueError("SECRET_KEY must be set to at least 32 characters in production.")
     if not settings.is_development and settings.ENABLE_MOCK_OAUTH:
         raise ValueError("ENABLE_MOCK_OAUTH must be disabled outside development.")
-    if not settings.is_development and settings.USE_LOCAL_JUDGE:
+    if (
+        not settings.is_development
+        and settings.USE_LOCAL_JUDGE
+        and not settings.ALLOW_LOCAL_JUDGE_IN_PRODUCTION
+    ):
         raise ValueError(
-            "USE_LOCAL_JUDGE must be disabled outside development. "
-            "The local subprocess runner is not a security sandbox."
+            "USE_LOCAL_JUDGE must be disabled outside development unless "
+            "ALLOW_LOCAL_JUDGE_IN_PRODUCTION=true is explicitly set."
         )
     if not settings.is_development and settings.RATE_LIMIT_FAIL_OPEN:
         raise ValueError(
@@ -249,9 +305,12 @@ def get_settings() -> Settings:
         )
     if not settings.is_development:
         redis_host = urlparse(settings.REDIS_URL).hostname
-        if not redis_host or redis_host in {"localhost", "127.0.0.1", "::1"}:
+        if not redis_host or redis_host in _LOCAL_HOSTS:
             raise ValueError("REDIS_URL must point to a reachable production Redis service.")
-        judge_host = urlparse(settings.JUDGE0_URL).hostname
-        if not judge_host or judge_host in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("JUDGE0_URL must point to an external Judge0 service in production.")
+        if not settings.effective_use_local_judge and not settings.has_external_judge0:
+            logger.warning(
+                "JUDGE0_URL is unset or points to localhost in production; API will boot with "
+                "code execution unconfigured. Set JUDGE0_URL to an external Judge0 service, or "
+                "explicitly set USE_LOCAL_JUDGE=true and ALLOW_LOCAL_JUDGE_IN_PRODUCTION=true."
+            )
     return settings

@@ -30,7 +30,7 @@ class Judge0Client:
         from app.core.config import get_settings
         settings = get_settings()
 
-        if settings.USE_LOCAL_JUDGE:
+        if settings.effective_use_local_judge:
             from app.services.local_executor import LocalExecutor
             return await LocalExecutor.execute(
                 language=language,
@@ -38,6 +38,13 @@ class Judge0Client:
                 stdin=stdin,
                 time_limit_ms=time_limit_ms,
                 memory_limit_kb=memory_limit_kb
+            )
+
+        if not settings.is_development and not settings.has_external_judge0:
+            raise RuntimeError(
+                "Code execution engine is not configured. Set JUDGE0_URL to an external "
+                "Judge0 service, or explicitly enable hardened local execution "
+                "(USE_LOCAL_JUDGE=true and ALLOW_LOCAL_JUDGE_IN_PRODUCTION=true)."
             )
 
         payload = {

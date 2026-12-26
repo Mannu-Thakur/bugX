@@ -24,6 +24,8 @@ services:
         value: /app/storage
       - key: USE_LOCAL_JUDGE
         value: "false"
+      - key: ALLOW_LOCAL_JUDGE_IN_PRODUCTION
+        value: "false"
       - key: JUDGE0_URL
         sync: false
       - key: RATE_LIMIT_FAIL_OPEN

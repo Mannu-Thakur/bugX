@@ -4,7 +4,7 @@ const resolveApiUrl = (): string => {
   // If VITE_API_URL is set to an absolute URL (e.g. Render/production backend),
   // always use it directly — this is the correct path for Vercel deployments.
   if (envUrl && !envUrl.startsWith('/') && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
-    return envUrl;
+    return envUrl.replace(/\/+$/, '');
   }
 
   // Local development on localhost: use VITE_API_URL as-is (relative /api/v1

@@ -158,6 +158,74 @@ def test_build_async_connect_args_for_transaction_pooler():
     assert direct == {"timeout": 10}
 
 
+def test_production_settings_judge0_and_alembic_derivation():
+    from app.core.config import Settings, get_settings
+
+    # Unset ALEMBIC_DATABASE_URL derives from non-localhost DATABASE_URL and rewrites ssl -> sslmode
+    s = Settings(
+        ENV="production",
+        SECRET_KEY="x" * 40,
+        DATABASE_URL="postgresql+asyncpg://u:p@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?ssl=require",
+        ALEMBIC_DATABASE_URL="",
+        REDIS_URL="rediss://default:p@redis.example.com:6379",
+        JUDGE0_URL="http://localhost:2358",
+        USE_LOCAL_JUDGE=False,
+        ALLOW_LOCAL_JUDGE_IN_PRODUCTION=False,
+        RATE_LIMIT_FAIL_OPEN=False,
+        ENABLE_MOCK_OAUTH=False,
+    )
+    assert s.ALEMBIC_DATABASE_URL.startswith("postgresql+psycopg2://")
+    assert "sslmode=require" in s.ALEMBIC_DATABASE_URL
+    assert not s.has_external_judge0
+    assert not s.effective_use_local_judge
+
+    # Production boots cleanly with unconfigured Judge0 (degraded judge instead of crash loop)
+    get_settings.cache_clear()
+    with patch.dict("os.environ", {
+        "ENV": "production",
+        "SECRET_KEY": "x" * 40,
+        "REDIS_URL": "rediss://default:p@redis.example.com:6379",
+        "JUDGE0_URL": "http://localhost:2358",
+        "USE_LOCAL_JUDGE": "false",
+        "ALLOW_LOCAL_JUDGE_IN_PRODUCTION": "false",
+        "RATE_LIMIT_FAIL_OPEN": "false",
+        "ENABLE_MOCK_OAUTH": "false",
+    }, clear=False):
+        loaded = get_settings()
+        assert not loaded.has_external_judge0
+        assert not loaded.effective_use_local_judge
+
+    # USE_LOCAL_JUDGE=true outside dev still requires explicit opt-in flag
+    get_settings.cache_clear()
+    with patch.dict("os.environ", {
+        "ENV": "production",
+        "SECRET_KEY": "x" * 40,
+        "REDIS_URL": "rediss://default:p@redis.example.com:6379",
+        "USE_LOCAL_JUDGE": "true",
+        "ALLOW_LOCAL_JUDGE_IN_PRODUCTION": "false",
+        "RATE_LIMIT_FAIL_OPEN": "false",
+        "ENABLE_MOCK_OAUTH": "false",
+    }, clear=False):
+        with pytest.raises(ValueError, match="ALLOW_LOCAL_JUDGE_IN_PRODUCTION"):
+            get_settings()
+
+    # With explicit opt-in flag, effective_use_local_judge is True
+    get_settings.cache_clear()
+    with patch.dict("os.environ", {
+        "ENV": "production",
+        "SECRET_KEY": "x" * 40,
+        "REDIS_URL": "rediss://default:p@redis.example.com:6379",
+        "USE_LOCAL_JUDGE": "true",
+        "ALLOW_LOCAL_JUDGE_IN_PRODUCTION": "true",
+        "RATE_LIMIT_FAIL_OPEN": "false",
+        "ENABLE_MOCK_OAUTH": "false",
+    }, clear=False):
+        loaded = get_settings()
+        assert loaded.effective_use_local_judge
+
+    get_settings.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_oauth_rejects_deactivated_user(client: AsyncClient, db):
     from app.models.user import RoleEnum, User

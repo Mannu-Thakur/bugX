@@ -1,17 +1,80 @@
+import asyncio
+import math
 import os
+import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 import time
 import uuid
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
 
 # Prefer a project-local sandbox dir to avoid Windows WDAC/Defender App Control
 # blocking compiled executables from system %TEMP% directories (WinError 4551).
 _SANDBOX_BASE = Path(__file__).resolve().parents[2] / ".sandbox"
 _SANDBOX_BASE.mkdir(exist_ok=True)
+_MAX_OUTPUT_CHARS = 256 * 1024
+_MAX_FILE_BYTES = 8 * 1024 * 1024
+
+
+def _safe_subprocess_env(temp_dir: str) -> dict[str, str]:
+    """Build a minimal environment for untrusted code execution (strips all app secrets)."""
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": temp_dir,
+        "TMPDIR": temp_dir,
+        "TEMP": temp_dir,
+        "TMP": temp_dir,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+            val = os.environ.get(key)
+            if val:
+                env[key] = val
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        env["JAVA_HOME"] = java_home
+    return env
+
+
+def _truncate_output(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    if len(value) > _MAX_OUTPUT_CHARS:
+        return value[:_MAX_OUTPUT_CHARS] + "\n... [output truncated]"
+    return value
+
+
+def _make_posix_preexec(timeout_sec: float, memory_limit_kb: int, apply_as_limit: bool):
+    if os.name == "nt":
+        return None
+
+    def _apply_limits() -> None:
+        import resource
+
+        cpu_sec = max(2, math.ceil(timeout_sec) + 1)
+        try:
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_sec, cpu_sec))
+        except Exception:
+            pass
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (_MAX_FILE_BYTES, _MAX_FILE_BYTES))
+        except Exception:
+            pass
+        if apply_as_limit:
+            mem_bytes = max(int(memory_limit_kb or 0), 262144) * 1024
+            try:
+                resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+            except Exception:
+                pass
+
+    return _apply_limits
 
 
 def _resolve_java_tool(tool_name: str) -> str:
@@ -80,131 +143,212 @@ class LocalExecutor:
             _cleanup = _tmp_ctx.cleanup
 
         try:
-            if "python" in lang:
-                with open(os.path.join(temp_dir, "script.py"), "w", encoding="utf-8") as f:
-                    f.write(source_code)
-                cmd = ["python", "script.py"]
-                return LocalExecutor._run_process(cmd, stdin, timeout_sec, cwd=temp_dir, language="python")
-
-            elif "javascript" in lang or "js" in lang:
-                with open(os.path.join(temp_dir, "script.js"), "w", encoding="utf-8") as f:
-                    f.write(source_code)
-                cmd = ["node", "script.js"]
-                return LocalExecutor._run_process(cmd, stdin, timeout_sec, cwd=temp_dir, language="javascript")
-
-            elif "c++" in lang or "cpp" in lang:
-                with open(os.path.join(temp_dir, "solution.cpp"), "w", encoding="utf-8") as f:
-                    f.write(source_code)
-
-                # Compile step using relative paths - use -O0 and generous 30s timeout to prevent host compilation timeouts
-                compile_cmd = ["g++", "-O0", "solution.cpp", "-o", "solution.exe"]
-                try:
-                    compile_proc = subprocess.run(
-                        compile_cmd,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        timeout=30.0, # generous compilation timeout
-                        cwd=temp_dir
-                    )
-                    if compile_proc.returncode != 0:
-                        return {
-                            "status": {"id": 6, "description": "Compilation Error"},
-                            "compile_output": compile_proc.stderr,
-                            "stdout": None,
-                            "stderr": compile_proc.stderr,
-                            "time": "0",
-                            "memory": 0
-                        }
-                except subprocess.TimeoutExpired:
-                    return {
-                        "status": {"id": 6, "description": "Compilation Error"},
-                        "compile_output": "Compilation timed out.",
-                        "stdout": None,
-                        "stderr": "Compilation timed out.",
-                        "time": "0",
-                        "memory": 0
-                    }
-                except Exception as e:
-                    return {
-                        "status": {"id": 6, "description": "Compilation Error"},
-                        "compile_output": f"Compiler launch failed: {str(e)}",
-                        "stdout": None,
-                        "stderr": f"Compiler launch failed: {str(e)}",
-                        "time": "0",
-                        "memory": 0
-                    }
-
-                # Run step: use absolute path of compiled binary to work around Windows CreateProcess relative path / cwd search quirk
-                exe_path = os.path.join(temp_dir, "solution.exe")
-                return LocalExecutor._run_process([exe_path], stdin, timeout_sec, cwd=temp_dir, language="cpp")
-
-            elif "java" in lang:
-                # Java requires class name to match file name.
-                with open(os.path.join(temp_dir, "Main.java"), "w", encoding="utf-8") as f:
-                    f.write(source_code)
-
-                # Compile step using relative paths
-                javac_bin = _resolve_java_tool("javac")
-                compile_cmd = [javac_bin, "-J-Xmx128m", "Main.java"]
-                try:
-                    compile_proc = subprocess.run(
-                        compile_cmd,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        timeout=30.0,
-                        cwd=temp_dir
-                    )
-                    if compile_proc.returncode != 0:
-                        return {
-                            "status": {"id": 6, "description": "Compilation Error"},
-                            "compile_output": compile_proc.stderr,
-                            "stdout": None,
-                            "stderr": compile_proc.stderr,
-                            "time": "0",
-                            "memory": 0
-                        }
-                except FileNotFoundError:
-                    return {
-                        "status": {"id": 6, "description": "Compilation Error"},
-                        "compile_output": "Java compiler (javac) is not installed or not found in PATH. Please install a JDK (e.g., OpenJDK 17+) and ensure 'javac' is available.",
-                        "stdout": None,
-                        "stderr": "Java compiler (javac) is not installed or not found in PATH. Please install a JDK (e.g., OpenJDK 17+) and ensure 'javac' is available.",
-                        "time": "0",
-                        "memory": 0
-                    }
-                except Exception as e:
-                    return {
-                        "status": {"id": 6, "description": "Compilation Error"},
-                        "compile_output": f"Java compiler launch failed: {str(e)}",
-                        "stdout": None,
-                        "stderr": f"Java compiler launch failed: {str(e)}",
-                        "time": "0",
-                        "memory": 0
-                    }
-
-                # Run step using relative paths
-                java_bin = _resolve_java_tool("java")
-                cmd = [java_bin, "-Xmx128m", "Main"]
-                return LocalExecutor._run_process(cmd, stdin, timeout_sec, cwd=temp_dir, language="java")
-
-            else:
-                return {
-                    "status": {"id": 13, "description": "Internal Error"},
-                    "stdout": None,
-                    "stderr": f"Unsupported language locally: {language}",
-                    "time": "0",
-                    "memory": 0
-                }
+            return await asyncio.to_thread(
+                LocalExecutor._execute_sync,
+                lang,
+                source_code,
+                stdin,
+                timeout_sec,
+                memory_limit_kb,
+                temp_dir,
+            )
         finally:
             _cleanup()
 
     @staticmethod
-    def _run_process(cmd: list[str], stdin: str, timeout: float, cwd: Optional[str] = None, language: str = "") -> Dict[str, Any]:
-        start_time = time.perf_counter()
+    def _execute_sync(
+        lang: str,
+        source_code: str,
+        stdin: str,
+        timeout_sec: float,
+        memory_limit_kb: int,
+        temp_dir: str,
+    ) -> Dict[str, Any]:
+        safe_env = _safe_subprocess_env(temp_dir)
+        popen_session_kwargs = {"start_new_session": True} if os.name != "nt" else {}
+
+        if "python" in lang:
+            with open(os.path.join(temp_dir, "script.py"), "w", encoding="utf-8") as f:
+                f.write(source_code)
+            cmd = [sys.executable, "-I", "script.py"]
+            return LocalExecutor._run_process(
+                cmd, stdin, timeout_sec, cwd=temp_dir, language="python", env=safe_env, memory_limit_kb=memory_limit_kb
+            )
+
+        elif "javascript" in lang or "js" in lang:
+            with open(os.path.join(temp_dir, "script.js"), "w", encoding="utf-8") as f:
+                f.write(source_code)
+            cmd = ["node", "--max-old-space-size=128", "script.js"]
+            return LocalExecutor._run_process(
+                cmd, stdin, timeout_sec, cwd=temp_dir, language="javascript", env=safe_env, memory_limit_kb=memory_limit_kb
+            )
+
+        elif "c++" in lang or "cpp" in lang:
+            with open(os.path.join(temp_dir, "solution.cpp"), "w", encoding="utf-8") as f:
+                f.write(source_code)
+
+            exe_name = "solution.exe" if os.name == "nt" else "solution"
+            compile_cmd = ["g++", "-O0", "-fno-diagnostics-color", "solution.cpp", "-o", exe_name]
+            compile_proc = None
+            try:
+                compile_proc = subprocess.Popen(
+                    compile_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=temp_dir,
+                    env=safe_env,
+                    **popen_session_kwargs,
+                )
+                _, compile_stderr = compile_proc.communicate(timeout=30.0)
+                if compile_proc.returncode != 0:
+                    return {
+                        "status": {"id": 6, "description": "Compilation Error"},
+                        "compile_output": _truncate_output(compile_stderr),
+                        "stdout": None,
+                        "stderr": _truncate_output(compile_stderr),
+                        "time": "0",
+                        "memory": 0
+                    }
+            except subprocess.TimeoutExpired:
+                if compile_proc is not None:
+                    LocalExecutor._kill_process_tree(compile_proc)
+                return {
+                    "status": {"id": 6, "description": "Compilation Error"},
+                    "compile_output": "Compilation timed out.",
+                    "stdout": None,
+                    "stderr": "Compilation timed out.",
+                    "time": "0",
+                    "memory": 0
+                }
+            except Exception as e:
+                return {
+                    "status": {"id": 6, "description": "Compilation Error"},
+                    "compile_output": f"Compiler launch failed: {str(e)}",
+                    "stdout": None,
+                    "stderr": f"Compiler launch failed: {str(e)}",
+                    "time": "0",
+                    "memory": 0
+                }
+
+            exe_path = os.path.join(temp_dir, exe_name)
+            return LocalExecutor._run_process(
+                [exe_path], stdin, timeout_sec, cwd=temp_dir, language="cpp", env=safe_env, memory_limit_kb=memory_limit_kb
+            )
+
+        elif "java" in lang:
+            # Java requires class name to match file name.
+            with open(os.path.join(temp_dir, "Main.java"), "w", encoding="utf-8") as f:
+                f.write(source_code)
+
+            javac_bin = _resolve_java_tool("javac")
+            compile_cmd = [javac_bin, "-J-Xmx128m", "Main.java"]
+            compile_proc = None
+            try:
+                compile_proc = subprocess.Popen(
+                    compile_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=temp_dir,
+                    env=safe_env,
+                    **popen_session_kwargs,
+                )
+                _, compile_stderr = compile_proc.communicate(timeout=30.0)
+                if compile_proc.returncode != 0:
+                    return {
+                        "status": {"id": 6, "description": "Compilation Error"},
+                        "compile_output": _truncate_output(compile_stderr),
+                        "stdout": None,
+                        "stderr": _truncate_output(compile_stderr),
+                        "time": "0",
+                        "memory": 0
+                    }
+            except subprocess.TimeoutExpired:
+                if compile_proc is not None:
+                    LocalExecutor._kill_process_tree(compile_proc)
+                return {
+                    "status": {"id": 6, "description": "Compilation Error"},
+                    "compile_output": "Java compilation timed out.",
+                    "stdout": None,
+                    "stderr": "Java compilation timed out.",
+                    "time": "0",
+                    "memory": 0
+                }
+            except FileNotFoundError:
+                return {
+                    "status": {"id": 6, "description": "Compilation Error"},
+                    "compile_output": "Java compiler (javac) is not installed or not found in PATH. Please install a JDK (e.g., OpenJDK 17+) and ensure 'javac' is available.",
+                    "stdout": None,
+                    "stderr": "Java compiler (javac) is not installed or not found in PATH. Please install a JDK (e.g., OpenJDK 17+) and ensure 'javac' is available.",
+                    "time": "0",
+                    "memory": 0
+                }
+            except Exception as e:
+                return {
+                    "status": {"id": 6, "description": "Compilation Error"},
+                    "compile_output": f"Java compiler launch failed: {str(e)}",
+                    "stdout": None,
+                    "stderr": f"Java compiler launch failed: {str(e)}",
+                    "time": "0",
+                    "memory": 0
+                }
+
+            java_bin = _resolve_java_tool("java")
+            cmd = [java_bin, "-Xmx128m", "-XX:CompressedClassSpaceSize=64m", "Main"]
+            return LocalExecutor._run_process(
+                cmd, stdin, timeout_sec, cwd=temp_dir, language="java", env=safe_env, memory_limit_kb=memory_limit_kb
+            )
+
+        else:
+            return {
+                "status": {"id": 13, "description": "Internal Error"},
+                "stdout": None,
+                "stderr": f"Unsupported language locally: {lang}",
+                "time": "0",
+                "memory": 0
+            }
+
+    @staticmethod
+    def _kill_process_tree(proc: subprocess.Popen) -> None:
         try:
-            # Run the process
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _run_process(
+        cmd: list[str],
+        stdin: str,
+        timeout: float,
+        cwd: Optional[str] = None,
+        language: str = "",
+        env: Optional[dict[str, str]] = None,
+        memory_limit_kb: int = 262144,
+    ) -> Dict[str, Any]:
+        start_time = time.perf_counter()
+        proc = None
+        apply_as_limit = language in ("python", "cpp")
+        extra_kwargs: dict[str, Any] = {}
+        if os.name != "nt":
+            extra_kwargs["start_new_session"] = True
+            extra_kwargs["preexec_fn"] = _make_posix_preexec(timeout, memory_limit_kb, apply_as_limit)
+
+        try:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
@@ -212,10 +356,15 @@ class LocalExecutor:
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
-                cwd=cwd
+                errors="replace",
+                cwd=cwd,
+                env=env,
+                **extra_kwargs,
             )
 
             stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
+            stdout = _truncate_output(stdout) or ""
+            stderr = _truncate_output(stderr) or ""
             end_time = time.perf_counter()
             duration = end_time - start_time
 
@@ -225,20 +374,19 @@ class LocalExecutor:
                     "stdout": stdout,
                     "stderr": stderr,
                     "time": f"{duration:.3f}",
-                    "memory": 0 # Local memory measurement omitted for simplicity
+                    "memory": 0  # Local memory measurement omitted for simplicity
                 }
             else:
-                # Check for syntax/compile errors in interpreted languages
                 status_id = 11  # Default: Runtime Error
                 status_desc = "Runtime Error"
                 if language in ("python",):
                     for marker in ("SyntaxError:", "IndentationError:", "TabError:"):
-                        if marker in (stderr or ""):
+                        if marker in stderr:
                             status_id = 6
                             status_desc = "Compilation Error"
                             break
                 elif language in ("javascript", "js"):
-                    if "SyntaxError:" in (stderr or ""):
+                    if "SyntaxError:" in stderr:
                         status_id = 6
                         status_desc = "Compilation Error"
 
@@ -251,13 +399,8 @@ class LocalExecutor:
                 }
 
         except subprocess.TimeoutExpired:
-            # Clean up the timed out process
-            if 'proc' in locals():
-                proc.kill()
-                try:
-                    proc.wait(timeout=1.0)
-                except:
-                    pass
+            if proc is not None:
+                LocalExecutor._kill_process_tree(proc)
             return {
                 "status": {"id": 5, "description": "Time Limit Exceeded"},
                 "stdout": "",

@@ -107,7 +107,7 @@ class JudgeService:
 
         # Cap concurrent executions so full 15+ edge-case suites don't fork-bomb
         # local compilers (g++/javac) or burst Judge0.
-        max_concurrency = 4 if get_settings().USE_LOCAL_JUDGE else 6
+        max_concurrency = 4 if get_settings().effective_use_local_judge else 6
         sem = asyncio.Semaphore(max_concurrency)
 
         # We will reuse a single AsyncClient connection pool for executing all test cases
